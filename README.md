@@ -138,14 +138,38 @@ The tube manufacturer's temperature limits override these defaults.
 
 ## Other things to consider
 
-**One Peltier probably can't keep up with the laser.** These are rough estimates, not measurements:
+**One Peltier and 5 gallons of water aren't enough for regular use of CGW's 80 W laser.** The 80 W is the light coming out. While firing at full power, the tube also puts roughly **380 W of heat** into the water (likely 290-470 W, based on 18-22 kV at about 20-25 mA).
 
-- A 5-gallon bucket (19 L) needs about 22 Wh of cooling to drop 1 C.
-- A TEC1-12706 is about 2 ohms, so at 9 V it draws up to about 4.5 A (40 W). It might remove 15-30 W of heat from the water.
-- At 20 W with the laser off, that's about 0.9 C per hour, before counting heat from the room and pump.
-- A "40 W" CO2 tube firing continuously can put roughly 250 W into the water, which warms the bucket about 11 C per hour. At 25% firing with 20 W of cooling, it still warms about 2 C per hour.
+These are model estimates, not measurements. They assume an insulated bucket with a lid, a 22 C room, a 15 W pump and TEC1-12706 Peltiers at 9 V, each with a good fan heatsink. "Use" is the average at full power, counting pauses: 80% power half the time is 40%. The radiator is bypassed whenever it would warm the water.
 
-It can still be useful for cooling the water beforehand and for short jobs. **Change per hour** on the page shows how well it's keeping up. For longer jobs, use more water, swap in sealed frozen bottles, or get a compressor chiller. A CW-3000 is only a radiator and fan, so it can't cool below room temperature.
+Laser time before 18 C water reaches 25 C:
+
+| Setup | 20% use | 40% use | 70% use |
+|---|---|---|---|
+| 5 gal, 1 Peltier | 2 h 27 min | 1 h 06 min | 36 min |
+| 5 gal, 1 Peltier, 240 mm radiator | over 12 h | 1 h 20 min | 40 min |
+| 5 gal, 2 Peltiers, 240 mm radiator | over 12 h | 1 h 50 min | 47 min |
+| 10 gal, 1 Peltier, 240 mm radiator | over 12 h | 2 h 40 min | 1 h 21 min |
+| 15 gal, 1 Peltier, 240 mm radiator | over 12 h | about 4 h | 2 h 02 min |
+
+Time to cool from 25 C back to 18 C with the laser off and the pump on:
+
+| Water | 1 Peltier | 2 Peltiers |
+|---|---|---|
+| 5 gal | 15 h | 4 h |
+| 10 gal | 30 h | 8 h |
+| 15 gal | about 45 h | about 12 h |
+
+- **Why cooling back down is slow:** with 20 C water, one Peltier removes about 28 W. The pump and room add about 19 W, leaving only about 9 W to cool the water.
+- **Insulation is essential.** With a bare bucket in a 22 C room, one Peltier can't get the water below about 19 C.
+- **Each extra Peltier needs its own heatsink, cold block and MOSFET board.** The MOSFET boards can share the D1 signal. Two Peltiers draw about 8 A plus the fans, so resize the supply, wiring and fuses.
+- **A radiator only helps when the water going into it is warmer than the room.** When that water is colder, the radiator warms it, even with its fans off. Put it right after the laser tube and use a 3-way valve to bypass it. It can't keep the water below 25 C in a hotter room. This firmware doesn't control a radiator.
+- **Sealed frozen bottles help.** 2 kg of ice absorbs about 250 Wh, or about 1.7 hours of laser heat at 40% use if it melts fast enough. The controller can't stop ice from overcooling the water, so add a little at a time and stay above the dew point.
+- **For frequent or long jobs, use a compressor chiller.** TEYU suggests its CW-5000 for 80 W tubes, and the CW-5200 has more capacity. Check the exact model's specs. A CW-3000 is only a radiator and fan, so it can't cool below room temperature.
+
+**Change per hour** on the page shows how well your setup is keeping up. Never run the laser with the pump off.
+
+**To measure the real heat load,** turn off the Peltier and bypass any radiator. Start a few degrees below room temperature, but above the dew point. Run a typical job with the pump on, and stop before 25 C. Then calculate: average watts = 1.16 x liters x C of warming / hours. That includes heat from the pump and room. Run just the pump from the same starting temperature, and subtract that result to get the laser's average heat.
 
 **Condensation can damage the tube or cause high-voltage arcing.** Keep the water above the room's dew point. At 30 C and 80% humidity, the dew point is about 26 C, so even 20 C water would be too cold. The controller doesn't measure humidity, so raise **both** the target and low cutoff on humid days. If needed, raise the high warning too, but stay within the tube's limits.
 
