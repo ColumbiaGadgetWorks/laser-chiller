@@ -1,0 +1,137 @@
+// Temperature control rules. No Arduino code in here, so test/test_control.cpp
+// can run the same file on a PC. All temperatures are in Celsius.
+#pragma once
+#include <math.h>
+#include <stdint.h>
+
+struct Settings {
+  float setpoint = 20.0f;     // target water temperature
+  float band = 0.5f;          // on at setpoint+band, off at setpoint-band
+  float offset = 0.0f;        // added to the sensor reading
+  float lowCutoff = 16.0f;    // never cool at or below this (condensation)
+  float alarmHigh = 25.0f;    // warn on the page at or above this
+  uint32_t minOn = 120;       // seconds
+  uint32_t minOff = 180;      // seconds
+  uint32_t fanOverrun = 120;  // seconds the optional fan output stays on afterwards
+  uint32_t logEvery = 60;     // seconds between history points
+  bool enabled = true;
+};
+
+// Returns nullptr when the settings are OK, otherwise what's wrong with them.
+inline const char* validateSettings(const Settings& s) {
+  auto in = [](float v, float lo, float hi) { return isfinite(v) && v >= lo && v <= hi; };
+  if (!in(s.setpoint, 10, 30)) return "Target must be 10 to 30 C (50 to 86 F).";
+  if (!in(s.band, 0.2f, 3)) return "Tolerance must be 0.2 to 3 C (0.36 to 5.4 F).";
+  if (!in(s.offset, -5, 5)) return "Sensor offset must be -5 to 5 C (-9 to 9 F).";
+  if (!in(s.lowCutoff, 5, 28)) return "Low cutoff must be 5 to 28 C (41 to 82.4 F).";
+  if (!in(s.alarmHigh, 12, 45)) return "High warning must be 12 to 45 C (53.6 to 113 F).";
+  if (s.lowCutoff >= s.setpoint - s.band) return "Low cutoff must be below target minus tolerance.";
+  if (s.alarmHigh <= s.setpoint + s.band) return "High warning must be above target plus tolerance.";
+  if (s.minOn > 1800) return "Minimum on time must be 0 to 1800 seconds.";
+  if (s.minOff < 10 || s.minOff > 1800) return "Minimum off time must be 10 to 1800 seconds.";
+  if (s.fanOverrun > 1800) return "Fan run-on must be 0 to 1800 seconds.";
+  if (s.logEvery < 10 || s.logEvery > 600) return "History interval must be 10 to 600 seconds.";
+  return nullptr;
+}
+
+// A DS18B20 reports exactly 85 before its first real conversion and -127 when
+// it's missing. Neither is possible in this bucket, nor is anything outside -5..60.
+inline bool plausibleReading(float c) { return isfinite(c) && c > -5.0f && c < 60.0f; }
+
+enum class State : uint8_t { Off, SensorFault, LowCutoff, Idle, Waiting, Cooling, Testing, Updating };
+
+inline const char* stateName(State s) {
+  switch (s) {
+    case State::Off: return "off";
+    case State::SensorFault: return "fault";
+    case State::LowCutoff: return "low";
+    case State::Idle: return "idle";
+    case State::Waiting: return "waiting";
+    case State::Cooling: return "cooling";
+    case State::Testing: return "testing";
+    case State::Updating: return "updating";
+  }
+  return "?";
+}
+
+class Controller {
+ public:
+  static const uint32_t TEST_MS = 30000;
+
+  // A reboot counts as "just switched off", so power blips can't rapid-cycle the Peltier.
+  void begin(uint32_t now) {
+    cooler_ = demand_ = testing_ = fanRunOn_ = false;
+    changedAt_ = now;
+    state_ = State::Idle;
+  }
+
+  void startTest(uint32_t now) {
+    testing_ = true;
+    testAt_ = now;
+  }
+
+  // inhibit = firmware update in progress
+  void update(uint32_t now, bool sensorOk, float temp, const Settings& s, bool inhibit = false) {
+    waitS_ = 0;
+    if (inhibit) {
+      stop(now, State::Updating);
+    } else if (!s.enabled) {
+      stop(now, State::Off);
+    } else if (!sensorOk) {
+      stop(now, State::SensorFault);
+    } else if (temp <= s.lowCutoff) {
+      stop(now, State::LowCutoff);
+    } else {
+      if (temp >= s.setpoint + s.band) demand_ = true;
+      else if (temp <= s.setpoint - s.band) demand_ = false;
+
+      if (testing_ && now - testAt_ >= TEST_MS) {
+        testing_ = false;
+        if (!demand_) set(false, now);
+      }
+
+      const uint32_t held = now - changedAt_;
+      if (testing_) {
+        set(true, now);
+        state_ = State::Testing;
+      } else if (cooler_) {
+        if (!demand_ && held >= s.minOn * 1000UL) set(false, now);
+        state_ = cooler_ ? State::Cooling : State::Idle;
+      } else if (demand_) {
+        if (held >= s.minOff * 1000UL) {
+          set(true, now);
+          state_ = State::Cooling;
+        } else {
+          waitS_ = (s.minOff * 1000UL - held + 999) / 1000;
+          state_ = State::Waiting;
+        }
+      } else {
+        state_ = State::Idle;
+      }
+    }
+    if (fanRunOn_ && now - changedAt_ >= s.fanOverrun * 1000UL) fanRunOn_ = false;
+  }
+
+  bool cooler() const { return cooler_; }
+  bool fan() const { return cooler_ || fanRunOn_; }
+  State state() const { return state_; }
+  uint32_t waitSeconds() const { return waitS_; }
+
+ private:
+  // Safety stops ignore the minimum on time.
+  void stop(uint32_t now, State why) {
+    demand_ = testing_ = false;
+    set(false, now);
+    state_ = why;
+  }
+  void set(bool on, uint32_t now) {
+    if (on == cooler_) return;
+    cooler_ = on;
+    changedAt_ = now;
+    fanRunOn_ = !on;  // cooler just stopped: keep the fans going for a while
+  }
+
+  bool cooler_ = false, demand_ = false, testing_ = false, fanRunOn_ = false;
+  uint32_t changedAt_ = 0, testAt_ = 0, waitS_ = 0;
+  State state_ = State::Idle;
+};

@@ -1,0 +1,605 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Laser Chiller</title>
+<link rel="icon" href="data:,">
+<style>
+:root{color-scheme:light dark;--page:#f9f9f7;--card:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;--muted:#6f6d68;--grid:#e1e0d9;--axis:#c3c2b7;--temp:#2a78d6;--cool:#1baf7a;--band:#e9e8e2;--good:#0ca30c;--warn:#fab219;--bad:#d03b3b}
+@media(prefers-color-scheme:dark){:root{--page:#0d0d0d;--card:#1a1a19;--ink:#f0efec;--ink2:#c3c2b7;--muted:#98968f;--grid:#2c2c2a;--axis:#383835;--temp:#3987e5;--cool:#199e70;--band:#30302d}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--ink);font:16px/1.45 system-ui,sans-serif}
+main{max-width:860px;margin:auto;padding:16px}
+header,.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+header{justify-content:space-between;margin-bottom:12px}
+h1{font-size:1.3rem;margin:0}h2{font-size:1.05rem;margin:0 0 12px}
+.card{background:var(--card);border:1px solid var(--grid);border-radius:10px;padding:16px;margin-bottom:14px}
+.hero{font-size:3.6rem;font-weight:650;line-height:1.05}
+.hero small{font-size:1.5rem;font-weight:500;color:var(--ink2)}
+.state{display:flex;gap:8px;align-items:center;font-weight:600;margin-top:6px}
+.dot{width:12px;height:12px;border-radius:50%;background:var(--axis);flex:none}
+.dot.on{background:var(--cool)}.dot.bad{background:var(--bad)}.dot.warn{background:var(--warn)}
+.sub,.hint{color:var(--ink2);font-size:.9rem}.hint{margin:4px 0 0}
+.alert{border-left:5px solid var(--bad);padding:10px 14px;font-weight:600}
+.alert.warn{border-left-color:var(--warn)}
+[hidden]{display:none!important}
+button,input{font:inherit;color:inherit;border:1px solid var(--axis);border-radius:7px;background:var(--card);padding:8px 12px;min-height:42px}
+button{cursor:pointer}button:disabled{opacity:.5;cursor:default}
+button.main{background:#256abf;border-color:#256abf;color:#fff;font-weight:600}
+button[aria-pressed=true]{background:var(--ink);color:var(--card);border-color:var(--ink)}
+:focus-visible{outline:3px solid var(--temp);outline-offset:2px}
+input[type=checkbox]{width:22px;height:22px;min-height:0;margin:0}
+input[type=file]{max-width:100%}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:14px;margin-bottom:14px}
+.grid label{display:block;font-weight:600;font-size:.92rem}
+.grid input{width:100%;margin-top:4px}
+.unit{color:var(--ink2);font-weight:400}
+.check{display:flex;gap:10px;align-items:center;font-weight:600;margin-bottom:14px}
+summary{cursor:pointer;font-weight:600;padding:6px 0}details[open]>summary{margin-bottom:10px}
+.msg{min-height:1.4em;margin:10px 0 0;font-size:.95rem}.msg.err{color:var(--bad);font-weight:600}
+@media(prefers-color-scheme:dark){.msg.err{color:#f08080}}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:14px 0}
+.tiles b{display:block;font-size:1.25rem}.tiles span{color:var(--ink2);font-size:.85rem}
+.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:.85rem;color:var(--ink2);margin-bottom:4px}
+.legend i{display:inline-block;width:16px;margin-right:6px;vertical-align:middle}
+#plot{position:relative}svg{display:block;width:100%;touch-action:pan-y}
+svg text{fill:var(--muted);font-size:12px}
+#tip{position:absolute;top:0;pointer-events:none;background:var(--card);border:1px solid var(--axis);border-radius:7px;padding:6px 10px;font-size:.85rem;white-space:nowrap}
+#tip b{font-size:1rem}
+table{border-collapse:collapse;width:100%;font-size:.9rem;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--grid)}
+progress{width:100%;height:14px}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>Laser Chiller</h1>
+  <div class="row" role="group" aria-label="Units">
+    <button id="uC" type="button">°C</button><button id="uF" type="button">°F</button>
+  </div>
+</header>
+
+<div id="offline" class="card alert" role="alert" hidden>Can't reach the controller. The readings below are old.</div>
+<div id="alert" class="card alert" role="alert" hidden></div>
+
+<section class="card">
+  <div class="hero"><span id="temp">--</span> <small class="u"></small></div>
+  <div class="state"><span id="dot" class="dot"></span><span id="state">Connecting…</span></div>
+  <div class="sub" id="target"></div>
+</section>
+
+<section class="card">
+  <h2>History</h2>
+  <div class="row" id="ranges" role="group" aria-label="Time range">
+    <button type="button" data-h="1">1 hour</button><button type="button" data-h="6">6 hours</button>
+    <button type="button" data-h="24">24 hours</button><button type="button" data-h="0">All</button>
+  </div>
+  <div class="tiles">
+    <div><b id="tTrend">--</b><span>Change per hour (last 30 min)</span></div>
+    <div><b id="tDuty">--</b><span>Time cooling</span></div>
+    <div><b id="tMin">--</b><span>Lowest</span></div>
+    <div><b id="tMax">--</b><span>Highest</span></div>
+  </div>
+  <div class="legend">
+    <span><i style="height:2px;background:var(--temp)"></i>Water temperature</span>
+    <span><i style="height:10px;background:var(--band)"></i>Current target range</span>
+    <span><i style="height:10px;background:var(--cool)"></i>Cooler on</span>
+  </div>
+  <div id="plot"><svg id="svg" tabindex="0" role="img" aria-label="Water temperature and cooler history. Use the left and right arrow keys to read values."></svg><div id="tip" hidden></div></div>
+  <details>
+    <summary>Table and download</summary>
+    <p><button id="csv" type="button">Download CSV</button></p>
+    <table><thead><tr><th>Time</th><th>Average</th><th>Cooler on</th></tr></thead><tbody id="rows"></tbody></table>
+  </details>
+</section>
+
+<section class="card" id="pinCard" hidden>
+  <div class="grid" style="margin:0"><label>PIN needed to make changes<input id="pin" type="password" autocomplete="off"></label></div>
+</section>
+
+<section class="card">
+  <h2>Settings</h2>
+  <form id="form">
+    <label class="check"><input type="checkbox" id="enabled"> Cooling turned on</label>
+    <div class="grid" id="basic"></div>
+    <details>
+      <summary>Advanced</summary>
+      <div class="grid" id="adv"></div>
+    </details>
+    <div class="row"><button class="main">Save settings</button><button type="button" id="test">Test cooler for 30 seconds</button></div>
+    <p class="msg" id="formMsg" role="status"></p>
+  </form>
+</section>
+
+<section class="card">
+  <h2>Firmware update</h2>
+  <p class="sub">Installed version: <b id="fw">--</b> <span id="fwNote"></span></p>
+  <p class="sub">Don't update while the laser is running. Cooling stops during the update. Keep the power on until this page says it's finished, or the board may go back to the old version.</p>
+  <p id="needPin" class="msg err" hidden>Set a PIN below before updating.</p>
+  <div class="row"><button type="button" id="check">Check for updates</button><button type="button" class="main" id="install" hidden></button></div>
+  <details>
+    <summary>Upload a firmware file</summary>
+    <p class="hint">Use the <code>laser-chiller-….bin</code> file. Bootloader and partition files are rejected.</p>
+    <div class="row"><input type="file" id="file" accept=".bin" aria-label="Firmware file"><button type="button" id="upload">Install this file</button></div>
+  </details>
+  <progress id="bar" max="100" value="0" hidden></progress>
+  <p class="msg" id="fwMsg" role="status"></p>
+</section>
+
+<section class="card">
+  <details id="setup">
+    <summary>PIN and WiFi</summary>
+    <form id="pinForm">
+      <div class="grid"><label>New PIN <span class="unit">(4 to 16 letters or numbers)</span><input id="newPin" type="password" minlength="4" maxlength="16" autocomplete="new-password" required></label></div>
+      <button>Save PIN</button><p class="msg" id="pinMsg" role="status"></p>
+    </form>
+    <form id="wifiForm">
+      <div class="grid">
+        <label>WiFi name <span class="unit">(2.4 GHz)</span><input id="ssid" maxlength="32" autocomplete="off" required></label>
+        <label>WiFi password<input id="pass" type="password" maxlength="64" autocomplete="new-password"></label>
+      </div>
+      <button>Save and connect</button><p class="msg" id="wifiMsg" role="status"></p>
+    </form>
+  </details>
+  <p class="sub" id="net"></p>
+</section>
+</main>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const FIELDS = [
+  // name, label, kind (t = temperature, d = temperature difference, s = seconds), hint, group
+  ['setpoint', 'Target', 't', '', 'basic'],
+  ['band', 'Tolerance (±)', 'd', 'Turns on this far above target and off this far below.', 'basic'],
+  ['alarmHigh', 'High warning', 't', 'Shows a warning on this page. It does not stop the laser.', 'adv'],
+  ['lowCutoff', 'Low cutoff', 't', 'Never cools at or below this. Keep it above the dew point.', 'adv'],
+  ['offset', 'Sensor offset', 'd', 'Added to the reading. Use it to match a trusted thermometer.', 'adv'],
+  ['minOff', 'Minimum off time', 's', 'Rest time before the Peltier can start again.', 'adv'],
+  ['minOn', 'Minimum on time', 's', 'Safety stops ignore this.', 'adv'],
+  ['fanOverrun', 'Fan run-on', 's', 'Only works with fans on a second MOSFET board (D2).', 'adv'],
+  ['logEvery', 'History interval', 's', '60 keeps about 3.5 days; 120 keeps about 7.', 'adv']
+];
+const STATES = {
+  cooling: ['Cooling', 'on'], idle: ['At target, cooler off', ''], off: ['Cooling is turned off', 'warn'],
+  fault: ['Sensor problem, cooler off', 'bad'], low: ['Below low cutoff, cooler off', 'warn'],
+  testing: ['Testing cooler', 'on'], updating: ['Updating firmware, cooler off', 'warn'], waiting: ['Waiting to start', 'warn']
+};
+let unit = 'C', st = null, hist = [], hours = 6, view = [], plot = null, hover = -1, pending = null, busy = false;
+try { unit = localStorage.unit === 'F' ? 'F' : 'C'; $('pin').value = sessionStorage.pin || ''; } catch (e) {}
+
+// ---- Units ----
+const toU = (c, kind) => kind === 's' || unit === 'C' ? c : kind === 'd' ? c * 1.8 : c * 1.8 + 32;
+const fromU = (v, kind, u = unit) => kind === 's' || u === 'C' ? v : kind === 'd' ? v / 1.8 : (v - 32) / 1.8;
+const uName = () => '°' + unit;
+const fmt = (c, kind = 't', digits = 1) => c == null ? '--' : toU(c, kind).toFixed(digits) + ' ' + uName();
+const text = v => String(Math.round(v * 100) / 100);
+
+// ---- Requests ----
+function headers() { return {'X-Chiller': '1', 'X-Pin': $('pin').value}; }
+async function post(url, data) {
+  const r = await fetch(url, {method: 'POST', headers: headers(), body: new URLSearchParams(data)});
+  const body = await r.text();
+  if (!r.ok) throw new Error(body);
+  return body;
+}
+function msg(id, t, err) { $(id).textContent = t; $(id).className = 'msg' + (err ? ' err' : ''); }
+async function submit(id, work) {
+  msg(id, 'Working…');
+  try { msg(id, await work()); return true; }
+  catch (e) { msg(id, e instanceof TypeError ? "Can't reach the controller." : e.message, true); return false; }
+}
+
+// ---- Settings form ----
+for (const [name, label, kind, hint, group] of FIELDS) {
+  const l = document.createElement('label'), u = document.createElement('span'), i = document.createElement('input');
+  l.append(label + ' ', u);
+  u.className = 'unit'; u.id = 'u_' + name;
+  i.type = 'number'; i.step = 'any'; i.required = true; i.id = 'f_' + name;
+  l.append(i);
+  if (hint) { const p = document.createElement('p'); p.className = 'hint unit'; p.textContent = hint; l.append(p); }
+  $(group).append(l);
+}
+function fillForm(force) {
+  for (const [name, , kind] of FIELDS) {
+    const el = $('f_' + name);
+    $('u_' + name).textContent = kind === 's' ? '(seconds)' : '(' + uName() + ')';
+    // Leave anything the person has edited but not saved alone.
+    if (force || el.dataset.saved === undefined || el.value === el.dataset.saved)
+      el.value = el.dataset.saved = text(toU(st.settings[name], kind));
+  }
+  const e = $('enabled'), saved = String(st.settings.enabled);
+  if (force || e.dataset.saved === undefined || String(e.checked) === e.dataset.saved) {
+    e.checked = st.settings.enabled; e.dataset.saved = saved;
+  }
+}
+$('form').onsubmit = async ev => {
+  ev.preventDefault();
+  const data = {};
+  // Only send what changed, so unit rounding can't nudge the other settings.
+  for (const [name, , kind] of FIELDS) {
+    const el = $('f_' + name);
+    if (el.value !== el.dataset.saved) data[name] = fromU(parseFloat(el.value), kind).toFixed(3);
+  }
+  if (String($('enabled').checked) !== $('enabled').dataset.saved) data.enabled = $('enabled').checked ? '1' : '0';
+  if (!Object.keys(data).length) return msg('formMsg', 'Nothing has changed.');
+  if (await submit('formMsg', () => post('/api/settings', data))) { await refresh(); if (st) fillForm(true); }
+};
+// Open Advanced if a field in there is invalid, so the browser can point to it.
+$('form').addEventListener('invalid', e => { const d = e.target.closest('details'); if (d) d.open = true; }, true);
+$('test').onclick = async () => { if (await submit('formMsg', () => post('/api/test', {}))) setTimeout(refresh, 1500); };
+
+function setUnit(u) {
+  const old = unit;
+  if (st && old !== u) {
+    const edits = FIELDS.map(([n, , k]) => [n, k, $('f_' + n)])
+      .filter(([, k, el]) => k !== 's' && el.value !== el.dataset.saved && el.value !== '')
+      .map(([n, k, el]) => [n, k, fromU(parseFloat(el.value), k, old)]);
+    unit = u;
+    for (const [n, , k] of FIELDS) if (k !== 's') { const el = $('f_' + n); el.value = el.dataset.saved = text(toU(st.settings[n], k)); }
+    for (const [n, k, c] of edits) $('f_' + n).value = text(toU(c, k));
+  }
+  unit = u;
+  try { localStorage.unit = u; } catch (e) {}
+  $('uC').setAttribute('aria-pressed', u === 'C'); $('uF').setAttribute('aria-pressed', u === 'F');
+  document.querySelectorAll('.u').forEach(e => e.textContent = uName());
+  if (st) { fillForm(); showStatus(); }
+  draw();
+}
+$('uC').onclick = () => setUnit('C');
+$('uF').onclick = () => setUnit('F');
+$('pin').oninput = () => { try { sessionStorage.pin = $('pin').value; } catch (e) {} };
+
+// ---- Status ----
+function showStatus() {
+  const s = st.settings, [name, cls] = STATES[st.state] || [st.state, ''];
+  $('temp').textContent = st.temp == null ? '--' : toU(st.temp, 't').toFixed(1);
+  let label = name;
+  if (st.state === 'idle' && st.temp != null && st.temp > s.setpoint + s.band) label = 'Cooler off';
+  if (st.state === 'waiting') label += ` (${Math.floor(st.wait / 60)}:${String(st.wait % 60).padStart(2, '0')})`;
+  if (!st.cooler && st.fan) label += ', fans still running';
+  $('state').textContent = label;
+  $('dot').className = 'dot ' + cls;
+  $('target').textContent = `Target ${fmt(s.setpoint)} ± ${fmt(s.band, 'd')}` +
+    (s.offset && st.raw != null ? ` · sensor reads ${fmt(st.raw)} before offset` : '');
+
+  let a = '', warn = false;
+  if (st.state === 'fault' || st.temp == null) a = 'No temperature reading. The cooler is off. Check the sensor, and don\'t run the laser.';
+  else if (st.temp >= s.alarmHigh) a = `Water is too warm (${fmt(st.temp)}). Stop the laser and let the water cool. This controller can't stop the laser for you.`;
+  else if (!s.enabled) { a = 'Cooling is turned off in settings.'; warn = true; }
+  else if (st.temp <= s.lowCutoff) { a = `Water is at or below the low cutoff (${fmt(s.lowCutoff)}). Check for condensation on the laser tube before using it.`; warn = true; }
+  $('alert').textContent = a; $('alert').hidden = !a; $('alert').classList.toggle('warn', warn);
+
+  $('pinCard').hidden = !st.pinSet;
+  $('needPin').hidden = st.pinSet;
+  $('fw').textContent = st.fw;
+  $('fwNote').textContent = st.confirmed ? '' : '(checking that it works; this takes about a minute)';
+  for (const id of ['upload', 'install']) $(id).disabled = busy || !st.pinSet || !st.confirmed;
+  $('check').disabled = busy || !st.updateUrl;
+  if (!st.updateUrl) $('check').title = 'This build was not made by GitHub, so it has no update address.';
+  $('net').textContent = st.ssid ? `Connected to ${st.ssid} (${st.rssi} dBm) · ${st.ip}` : `Not on WiFi · setup address ${st.ip}`;
+}
+async function getStatus() {
+  const c = new AbortController(), timer = setTimeout(() => c.abort(), 8000);
+  try {
+    const r = await fetch('/api/status', {signal: c.signal, cache: 'no-store'});
+    if (!r.ok) throw new Error('status ' + r.status);
+    return await r.json();
+  } finally { clearTimeout(timer); }
+}
+async function refresh() {
+  try {
+    st = await getStatus();
+    $('offline').hidden = true;
+    fillForm(); showStatus();
+  } catch (e) { $('offline').hidden = busy; }
+}
+
+// ---- History ----
+async function loadHistory() {
+  try {
+    const asked = Date.now() / 1000, uptime = st ? st.uptime : 0;
+    const r = await fetch('/api/history', {cache: 'no-store'});
+    if (!r.ok) return;
+    const d = new DataView(await r.arrayBuffer()), out = [];
+    for (let o = 0; o + 8 <= d.byteLength; o += 8) {
+      let t = d.getUint32(o, true);
+      const c = d.getInt16(o + 4, true);
+      if (t < 1.7e9) t = asked - uptime + t;  // the clock wasn't set yet
+      out.push({t, c: c === -32768 ? null : c / 100, pct: d.getUint8(o + 6), gap: !!(d.getUint8(o + 7) & 1)});
+    }
+    hist = out.sort((a, b) => a.t - b.t);
+    draw();
+  } catch (e) {}
+}
+// Groups points so there's no more than about one per two pixels.
+function thin(pts, max) {
+  if (pts.length <= max) return pts;
+  const size = Math.ceil(pts.length / max), out = [];
+  let g = [];
+  const flush = () => {
+    if (!g.length) return;
+    const avg = k => g.reduce((s, p) => s + p[k], 0) / g.length;
+    out.push({t: avg('t'), c: g[0].c == null ? null : avg('c'), pct: avg('pct'), gap: g[0].gap});
+    g = [];
+  };
+  for (const p of pts) {
+    if (g.length && (p.gap || (p.c == null) !== (g[0].c == null))) flush();
+    g.push(p);
+    if (g.length === size) flush();
+  }
+  flush();
+  return out;
+}
+function trend() {
+  const now = Date.now() / 1000;
+  let pts = hist.filter(p => p.t > now - 1800);
+  for (let i = pts.length - 1; i >= 0; i--) if (pts[i].gap || pts[i].c == null) { pts = pts.slice(pts[i].c == null ? i + 1 : i); break; }
+  if (pts.length < 5 || pts[pts.length - 1].t - pts[0].t < 300) return null;
+  const mt = pts.reduce((s, p) => s + p.t, 0) / pts.length, mc = pts.reduce((s, p) => s + p.c, 0) / pts.length;
+  let a = 0, b = 0;
+  for (const p of pts) { a += (p.t - mt) * (p.c - mc); b += (p.t - mt) ** 2; }
+  return a / b * 3600;
+}
+const NS = 'http://www.w3.org/2000/svg';
+function add(tag, attrs, label) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (label != null) e.textContent = label;
+  $('svg').append(e);
+  return e;
+}
+const clock = t => new Date(t * 1000).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
+const day = t => new Date(t * 1000).toLocaleDateString([], {month: 'short', day: 'numeric'});
+
+function draw() {
+  const svg = $('svg'), W = Math.max(280, $('plot').clientWidth), H = 300;
+  svg.replaceChildren();
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('height', H);
+  $('tip').hidden = true; hover = -1; plot = null;
+
+  const now = Date.now() / 1000;
+  const pts = hours ? hist.filter(p => p.t >= now - hours * 3600) : hist;
+  const good = pts.filter(p => p.c != null);
+  const tr = trend();
+  $('tTrend').textContent = tr == null ? '--' : (tr > 0 ? '+' : '') + fmt(tr, 'd');
+  let on = 0, total = 0;
+  for (let i = 1; i < pts.length; i++) if (!pts[i].gap) { const dt = pts[i].t - pts[i - 1].t; total += dt; on += dt * pts[i].pct / 100; }
+  $('tDuty').textContent = total ? Math.round(on / total * 100) + '%' : '--';
+  const lo = good.reduce((m, p) => Math.min(m, p.c), Infinity), hi = good.reduce((m, p) => Math.max(m, p.c), -Infinity);
+  $('tMin').textContent = good.length ? fmt(lo) : '--';
+  $('tMax').textContent = good.length ? fmt(hi) : '--';
+  table(pts);
+  if (good.length < 2 || !st) {
+    add('text', {x: W / 2, y: H / 2, 'text-anchor': 'middle'}, 'The graph appears after a few minutes of readings.');
+    view = []; return;
+  }
+
+  const s = st.settings, L = 44, R = 12, T = 12, B = 224, S1 = 236, S2 = 264;
+  const t0 = hours ? Math.max(now - hours * 3600, pts[0].t) : pts[0].t, t1 = Math.max(now, t0 + 60);
+  let y0 = Math.min(lo, s.setpoint - s.band), y1 = Math.max(hi, s.setpoint + s.band);
+  const showAlarm = hi > s.alarmHigh - 2;
+  if (showAlarm) y1 = Math.max(y1, s.alarmHigh);
+  y0 = toU(y0, 't') - .4; y1 = toU(y1, 't') + .4;
+  const X = t => L + (t - t0) / (t1 - t0) * (W - L - R);
+  const Yu = v => B - (v - y0) / (y1 - y0) * (B - T), Y = c => Yu(toU(c, 't'));
+
+  add('rect', {x: L, width: W - L - R, y: Y(s.setpoint + s.band), height: Y(s.setpoint - s.band) - Y(s.setpoint + s.band), fill: 'var(--band)'});
+  const step = [.5, 1, 2, 5, 10, 20, 50].find(n => (y1 - y0) / n <= 6) || 100;
+  for (let v = Math.ceil(y0 / step) * step; v <= y1; v += step) {
+    add('line', {x1: L, x2: W - R, y1: Yu(v), y2: Yu(v), stroke: 'var(--grid)'});
+    add('text', {x: L - 8, y: Yu(v) + 4, 'text-anchor': 'end'}, step < 1 ? v.toFixed(1) : v.toFixed(0));
+  }
+  if (showAlarm) {
+    add('line', {x1: L, x2: W - R, y1: Y(s.alarmHigh), y2: Y(s.alarmHigh), stroke: 'var(--bad)', 'stroke-dasharray': '5 4'});
+    add('text', {x: W - R, y: Y(s.alarmHigh) - 5, 'text-anchor': 'end'}, 'High warning');
+  }
+  const span = t1 - t0, want = Math.max(2, Math.floor(W / 120));
+  const xs = [300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400].find(n => span / n <= want) || 172800;
+  const tz = new Date(t1 * 1000).getTimezoneOffset() * 60;
+  for (let t = Math.ceil((t0 - tz) / xs) * xs + tz; t <= t1; t += xs) {
+    if (X(t) < L + 16 || X(t) > W - R - 22) continue;
+    add('text', {x: X(t), y: H - 8, 'text-anchor': 'middle'}, xs >= 86400 || (xs >= 21600 && new Date(t * 1000).getHours() === 0) ? day(t) : clock(t));
+  }
+
+  view = thin(pts, Math.floor((W - L - R) / 2));
+  // Cooler strip: bar height = how much of that interval the cooler was on.
+  for (let i = 1; i < view.length; i++) {
+    const p = view[i];
+    if (p.gap || !p.pct) continue;
+    const h = Math.max(1, (S2 - S1) * p.pct / 100), x = Math.max(L, X(view[i - 1].t));
+    // Join equal neighbors into one bar so there are no seams.
+    while (i + 1 < view.length && !view[i + 1].gap && view[i + 1].pct === p.pct) i++;
+    add('rect', {x, width: Math.max(.6, X(view[i].t) - x), y: S2 - h, height: h, fill: 'var(--cool)'});
+  }
+  add('line', {x1: L, x2: W - R, y1: S2, y2: S2, stroke: 'var(--axis)'});
+  add('text', {x: L - 8, y: S2 - 8, 'text-anchor': 'end'}, 'On');
+
+  let d = '', pen = false;
+  for (const p of view) {
+    if (p.c == null) { pen = false; continue; }
+    d += (pen && !p.gap ? 'L' : 'M') + X(p.t).toFixed(1) + ' ' + Y(p.c).toFixed(1);
+    pen = true;
+  }
+  add('path', {d, fill: 'none', stroke: 'var(--temp)', 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round'});
+  const hair = add('line', {y1: T, y2: S2, stroke: 'var(--muted)', visibility: 'hidden'});
+  const mark = add('circle', {r: 5, fill: 'var(--temp)', stroke: 'var(--card)', 'stroke-width': 2, visibility: 'hidden'});
+  plot = {X, Y, W, hair, mark};
+}
+function showPoint(i) {
+  if (!plot || !view.length) return;
+  hover = Math.max(0, Math.min(view.length - 1, i));
+  const p = view[hover], x = plot.X(p.t), tip = $('tip');
+  plot.hair.setAttribute('x1', x); plot.hair.setAttribute('x2', x); plot.hair.setAttribute('visibility', 'visible');
+  plot.mark.setAttribute('visibility', p.c == null ? 'hidden' : 'visible');
+  if (p.c != null) { plot.mark.setAttribute('cx', x); plot.mark.setAttribute('cy', plot.Y(p.c)); }
+  const b = document.createElement('b');
+  b.textContent = p.c == null ? 'No reading' : fmt(p.c, 't', 2);
+  tip.replaceChildren(b, document.createElement('br'), `Cooler on ${Math.round(p.pct)}%`, document.createElement('br'), `${day(p.t)}, ${clock(p.t)}`);
+  tip.hidden = false;
+  tip.style.left = (x + 14 + tip.offsetWidth > plot.W ? Math.max(0, x - 14 - tip.offsetWidth) : x + 14) + 'px';
+}
+function hidePoint() {
+  $('tip').hidden = true;
+  if (plot) { plot.hair.setAttribute('visibility', 'hidden'); plot.mark.setAttribute('visibility', 'hidden'); }
+}
+$('svg').addEventListener('pointermove', e => {
+  if (!plot) return;
+  const x = e.clientX - $('svg').getBoundingClientRect().left;
+  let best = 0;
+  view.forEach((p, i) => { if (Math.abs(plot.X(p.t) - x) < Math.abs(plot.X(view[best].t) - x)) best = i; });
+  showPoint(best);
+});
+$('svg').addEventListener('pointerleave', hidePoint);
+$('svg').addEventListener('blur', hidePoint);
+$('svg').addEventListener('focus', () => { if ($('svg').matches(':focus-visible')) showPoint(view.length - 1); });
+$('svg').addEventListener('keydown', e => {
+  const move = {ArrowLeft: -1, ArrowRight: 1}[e.key];
+  if (move) { e.preventDefault(); showPoint(hover < 0 ? view.length - 1 : hover + move); }
+});
+function table(pts) {
+  // Hourly averages, newest first.
+  const groups = new Map();
+  for (const p of pts) {
+    const k = Math.floor(p.t / 3600);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(p);
+  }
+  const rows = [...groups].sort((a, b) => b[0] - a[0]).map(([k, g]) => {
+    const ok = g.filter(p => p.c != null), tr = document.createElement('tr');
+    for (const v of [`${day(k * 3600)}, ${clock(k * 3600)}`,
+      ok.length ? fmt(ok.reduce((s, p) => s + p.c, 0) / ok.length) : 'No reading',
+      Math.round(g.reduce((s, p) => s + p.pct, 0) / g.length) + '%']) {
+      const td = document.createElement('td'); td.textContent = v; tr.append(td);
+    }
+    return tr;
+  });
+  $('rows').replaceChildren(...rows);
+}
+$('csv').onclick = () => {
+  const lines = ['time,temp_c,temp_f,cooler_on_percent'];
+  for (const p of hist) lines.push([new Date(p.t * 1000).toISOString(), p.c == null ? '' : p.c.toFixed(2), p.c == null ? '' : (p.c * 1.8 + 32).toFixed(2), p.pct].join(','));
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([lines.join('\n') + '\n'], {type: 'text/csv'}));
+  a.download = 'laser-chiller-history.csv';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+};
+function setRange(h) {
+  hours = h;
+  for (const b of $('ranges').children) b.setAttribute('aria-pressed', +b.dataset.h === h);
+  draw();
+}
+$('ranges').onclick = e => { if (e.target.dataset.h) setRange(+e.target.dataset.h); };
+
+// ---- Firmware update ----
+// "1.0.12" vs "1.0.9-dev": compares number by number. A -dev build counts as older.
+function newer(a, b) {
+  const parse = v => v.split('-')[0].split('.').map(Number), x = parse(a), y = parse(b);
+  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+  return b.includes('-') && !a.includes('-');
+}
+$('check').onclick = async () => {
+  $('install').hidden = true; pending = null;
+  msg('fwMsg', 'Checking GitHub…');
+  try {
+    const url = new URL('manifest.json?' + Date.now(), st.updateUrl);
+    const r = await fetch(url, {cache: 'no-store'});
+    if (!r.ok) throw new Error();
+    const m = await r.json();
+    if (!newer(m.version, st.fw)) return msg('fwMsg', `You have the latest version (${st.fw}).`);
+    const app = m.builds[0].parts.find(p => p.offset === 65536);
+    pending = {version: m.version, url: new URL(app.path, st.updateUrl)};
+    $('install').textContent = 'Install ' + m.version; $('install').hidden = false;
+    msg('fwMsg', `Version ${m.version} is available.`);
+  } catch (e) { msg('fwMsg', "Couldn't check GitHub. This phone or computer needs internet access.", true); }
+};
+$('install').onclick = async () => {
+  if (!pending) return;
+  const p = pending;
+  setBusy(true);
+  msg('fwMsg', 'Downloading…');
+  let blob;
+  try {
+    const r = await fetch(p.url, {cache: 'no-store'});
+    if (!r.ok) throw new Error();
+    blob = await r.blob();
+  } catch (e) { setBusy(false); return msg('fwMsg', "Couldn't download the update. Nothing was changed.", true); }
+  await send(blob, p.version);
+};
+$('upload').onclick = async () => {
+  const f = $('file').files[0];
+  if (!f) return msg('fwMsg', 'Choose a firmware file first.', true);
+  setBusy(true);
+  await send(f, null);
+};
+function setBusy(b) { busy = b; if (st) showStatus(); }
+async function send(blob, version) {
+  const old = st.fw, oldUptime = st.uptime, bar = $('bar'), started = Date.now();
+  bar.hidden = false; bar.value = 0;
+  msg('fwMsg', 'Sending to the controller…');
+  try {
+    await new Promise((ok, fail) => {
+      const x = new XMLHttpRequest(), form = new FormData();
+      form.append('firmware', blob, 'firmware.bin');
+      x.open('POST', '/api/update');
+      for (const [k, v] of Object.entries(headers())) x.setRequestHeader(k, v);
+      x.upload.onprogress = e => { if (e.lengthComputable) bar.value = e.loaded / e.total * 100; };
+      x.onload = () => x.status === 200 ? ok() : fail(new Error(x.responseText || 'The update failed.'));
+      // The reply can get lost as the board restarts, so check what really happened.
+      x.onerror = () => bar.value >= 99 ? ok() : fail(new Error('The connection dropped. The old version is still installed.'));
+      x.send(form);
+    });
+    await watchRestart(old, oldUptime, started, version);
+  } catch (e) { msg('fwMsg', e.message, true); }
+  bar.hidden = true;
+  $('install').hidden = true; pending = null;
+  setBusy(false);
+}
+async function watchRestart(old, oldUptime, started, version) {
+  msg('fwMsg', 'Restarting…');
+  const end = Date.now() + 240000;
+  while (Date.now() < end) {
+    await new Promise(r => setTimeout(r, 2000));
+    let s;
+    try { s = await getStatus(); } catch (e) { continue; }
+    if (s.uptime >= oldUptime + (Date.now() - started) / 1000 - 5) continue;  // hasn't restarted yet
+    st = s; showStatus();
+    if (!s.confirmed) { msg('fwMsg', `Version ${s.fw} started. Checking that it works; this takes about a minute. Keep the power on…`); continue; }
+    if (version && s.fw !== version) throw new Error(`Version ${version} didn't start properly, so the board went back to ${s.fw}.`);
+    if (!version && s.fw === old) return msg('fwMsg', `Finished. The board is running ${s.fw}, the same version number as before.`);
+    return msg('fwMsg', `Update finished. Now running ${s.fw}. Reload this page to see any changes.`);
+  }
+  throw new Error("Couldn't confirm the update. Check the power and WiFi, then reload this page.");
+}
+
+// ---- PIN and WiFi ----
+$('pinForm').onsubmit = async e => {
+  e.preventDefault();
+  const p = $('newPin').value;
+  if (await submit('pinMsg', () => post('/api/pin', {pin: p}))) {
+    $('pin').value = p; $('pin').oninput(); $('newPin').value = '';
+    refresh();
+  }
+};
+$('wifiForm').onsubmit = async e => {
+  e.preventDefault();
+  if (await submit('wifiMsg', () => post('/api/wifi', {ssid: $('ssid').value, pass: $('pass').value}))) $('pass').value = '';
+};
+
+// ---- Start ----
+setUnit(unit); setRange(6);
+new ResizeObserver(() => { if ($('plot').clientWidth !== (plot && plot.W)) draw(); }).observe($('plot'));
+(async function poll() {
+  if (!busy) await refresh();
+  setTimeout(poll, 3000);
+})();
+(async function pollHistory() {
+  if (!busy && st) await loadHistory();
+  setTimeout(pollHistory, st && hist.length ? 60000 : 2000);
+})();
+</script>
+</body>
+</html>

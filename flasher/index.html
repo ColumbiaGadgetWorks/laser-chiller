@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Laser Chiller installer</title>
+<link rel="icon" href="data:,">
+<script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+<style>
+:root{color-scheme:light dark;--page:#f9f9f7;--card:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;--line:#e1e0d9;--link:#256abf}
+@media(prefers-color-scheme:dark){:root{--page:#0d0d0d;--card:#1a1a19;--ink:#f0efec;--ink2:#c3c2b7;--line:#383835;--link:#6da7ec}}
+body{margin:0;background:var(--page);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:660px;margin:auto;padding:20px}
+h1{font-size:1.6rem;margin:0 0 4px}h2{font-size:1.1rem;margin:0 0 8px}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px;margin:16px 0}
+li{margin:6px 0}a{color:var(--link)}
+.sub{color:var(--ink2);margin:0}
+.warn{border-left:4px solid #fab219;padding-left:12px}
+esp-web-install-button{--esp-tools-button-color:#256abf;--esp-tools-button-text-color:#fff}
+</style>
+</head>
+<body>
+<main>
+<h1>Laser Chiller</h1>
+<p class="sub">Firmware for the Seeed XIAO ESP32-C3. <span id="ver"></span></p>
+
+<section>
+<h2>Install over USB</h2>
+<p class="warn"><strong>Turn off the 9 V supply first.</strong> Power the board from USB only while you flash it.</p>
+<ol>
+<li>Open this page in Chrome or Edge on a computer.</li>
+<li>Connect the board with a USB-C <em>data</em> cable. Some cables only charge.</li>
+<li>Click <strong>Connect</strong>, pick the board, then choose <strong>Install</strong>.
+<br>For a new board, say yes to erasing it. To keep the WiFi, PIN and settings on a board that already runs this, don't erase.</li>
+<li>Enter your WiFi details when asked (2.4 GHz only), then choose <strong>Visit device</strong>.
+<br>If it doesn't ask, press the board's <strong>R</strong> (reset) button and click <strong>Connect</strong> again.</li>
+<li>On the controller's page, open <strong>PIN and WiFi</strong> and set a PIN. Updates over WiFi need one.</li>
+</ol>
+<esp-web-install-button manifest="manifest.json">
+  <span slot="unsupported">This browser can't flash boards. Use Chrome or Edge on a computer.</span>
+  <span slot="not-allowed">This page must be opened over HTTPS.</span>
+</esp-web-install-button>
+</section>
+
+<section>
+<h2>If the board doesn't show up</h2>
+<p>Hold the <strong>B</strong> (boot) button, press and release <strong>R</strong> (reset), then let go of <strong>B</strong>. Click <strong>Connect</strong> again. After installing, press <strong>R</strong> once.</p>
+</section>
+
+<section>
+<h2>Update over WiFi</h2>
+<p>After the first install, you don't need USB. Open <a href="http://laser-chiller.local">laser-chiller.local</a> on the same network and choose <strong>Check for updates</strong>.</p>
+<p>You can also <a id="bin" href="manifest.json">download the firmware file</a> and upload it on that page.</p>
+</section>
+
+<section>
+<h2>If it can't join WiFi</h2>
+<p>After about a minute it starts its own network, <strong>Laser-Chiller-Setup</strong>, with the password <strong>lasercooler</strong>. Join it, open <a href="http://192.168.4.1">192.168.4.1</a> and choose <strong>PIN and WiFi</strong>.</p>
+</section>
+</main>
+<script>
+fetch('manifest.json', {cache: 'no-store'}).then(r => r.json()).then(m => {
+  document.getElementById('ver').textContent = 'Version ' + m.version;
+  document.getElementById('bin').href = m.builds[0].parts.find(p => p.offset === 65536).path;
+});
+</script>
+</body>
+</html>
