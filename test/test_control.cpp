@@ -106,6 +106,114 @@ int main() {
     CHECK(!plausibleReading(-127));  // sensor missing
     CHECK(!plausibleReading(NAN));
   }
+  {  // a sensor is trusted through short dropouts, but not long ones
+    Reading r;
+    CHECK(!r.ok() && isnan(r.raw()));
+    r.update(1 * S, 85);
+    CHECK(!r.ok());
+    r.update(2 * S, 21);
+    CHECK(r.ok() && r.raw() == 21);
+    r.update(12 * S, NAN);
+    CHECK(r.ok() && r.raw() == 21);
+    r.update(12 * S + 1, NAN);
+    CHECK(!r.ok() && isnan(r.raw()));
+    r.update(13 * S, 22);
+    CHECK(r.ok() && r.raw() == 22);
+    r.reset();  // a different sensor was chosen
+    CHECK(!r.ok() && isnan(r.raw()));
+    r.update(14 * S, NAN);  // the old sensor's reading doesn't come back
+    CHECK(!r.ok());
+
+    Reading w;  // clock wrap
+    const uint32_t t = 0xFFFFFFFFu - 5 * S;
+    w.update(t, 20);
+    w.update(t + 10 * S, NAN);
+    CHECK(w.ok());
+    w.update(t + 10 * S + 1, NAN);
+    CHECK(!w.ok());
+  }
+
+  const RadiatorSettings rad;  // start 1.0 above the room, stop 0.5 above
+  CHECK(validateRadiator(rad) == nullptr);
+  {  // fans follow the water-to-room difference
+    RadiatorFans f;
+    f.update(0, true, true, 22.9f, true, 22, def, rad);
+    CHECK(!f.on() && f.state() == FanState::Off);
+    f.update(1, true, true, 23, true, 22, def, rad);
+    CHECK(f.on() && f.state() == FanState::On);
+    f.update(2, true, true, 22.6f, true, 22, def, rad);  // in between: keep going
+    CHECK(f.on());
+    f.update(3, true, true, 22.5f, true, 22, def, rad);
+    CHECK(!f.on());
+    f.update(4, true, true, 22.9f, true, 22, def, rad);  // in between: stay off
+    CHECK(!f.on());
+    f.update(5, true, true, 20, true, 25, def, rad);  // colder than the room
+    CHECK(!f.on());
+  }
+  {  // a cold shop can't chill the water below the target range
+    RadiatorFans f;
+    f.update(0, true, true, 19.9f, true, 5, def, rad);
+    CHECK(!f.on());
+    f.update(1, true, true, 20, true, 5, def, rad);
+    CHECK(f.on());
+    f.update(2, true, true, 19.6f, true, 5, def, rad);
+    CHECK(f.on());
+    f.update(3, true, true, 19.5f, true, 5, def, rad);
+    CHECK(!f.on());
+    f.update(4, true, true, 19.9f, true, 5, def, rad);
+    CHECK(!f.on());
+  }
+  {  // anything wrong turns the fans off, and they need a fresh start afterwards
+    Settings off = def;
+    off.enabled = false;
+    for (int i = 0; i < 5; i++) {
+      RadiatorFans f;
+      f.update(0, true, true, 25, true, 22, def, rad);
+      CHECK(f.on());
+      if (i == 0) { f.update(1, true, false, NAN, true, 22, def, rad); CHECK(f.state() == FanState::SensorFault); }
+      if (i == 1) { f.update(1, true, true, 25, false, NAN, def, rad); CHECK(f.state() == FanState::SensorFault); }
+      if (i == 2) { f.update(1, true, true, 25, true, 22, off, rad); CHECK(f.state() == FanState::Stopped); }
+      if (i == 3) { f.update(1, true, true, 25, true, 22, def, rad, true); CHECK(f.state() == FanState::Stopped); }
+      if (i == 4) { f.update(1, false, true, 25, false, NAN, def, rad); CHECK(f.state() == FanState::NotSetUp); }
+      CHECK(!f.on());
+      f.update(2, true, true, 22.8f, true, 22, def, rad);
+      CHECK(!f.on());
+    }
+  }
+  {  // fan test: 30 seconds, works before the room sensor is set up, stops for updates
+    RadiatorFans f;
+    f.startTest(5 * S);
+    f.update(5 * S, false, false, NAN, false, NAN, def, rad);
+    CHECK(f.on() && f.state() == FanState::Testing);
+    f.update(34 * S, false, false, NAN, false, NAN, def, rad);
+    CHECK(f.on());
+    f.update(35 * S, false, false, NAN, false, NAN, def, rad);
+    CHECK(!f.on() && f.state() == FanState::NotSetUp);
+
+    f.startTest(40 * S);
+    f.update(40 * S, true, true, 20, true, 22, def, rad, true);
+    CHECK(!f.on());
+    f.update(41 * S, true, true, 20, true, 22, def, rad);  // a cancelled test doesn't come back
+    CHECK(!f.on());
+
+    f.startTest(50 * S);  // the fans were needed when the test ended: keep going
+    f.update(50 * S, true, true, 25, true, 22, def, rad);
+    f.update(80 * S, true, true, 25, true, 22, def, rad);
+    CHECK(f.on() && f.state() == FanState::On);
+  }
+  {  // bad fan settings are refused
+    RadiatorSettings r = rad;
+    r.roomOffset = NAN;
+    CHECK(validateRadiator(r));
+    r = rad; r.startDiff = 0.6f;  // too close to fan stop
+    CHECK(validateRadiator(r));
+    r = rad; r.startDiff = 0.7f;
+    CHECK(!validateRadiator(r));
+    r = rad; r.stopDiff = -0.1f;
+    CHECK(validateRadiator(r));
+    r = rad; r.startDiff = 6;
+    CHECK(validateRadiator(r));
+  }
   {  // bad settings are refused
     Settings s = def;
     s.setpoint = NAN;

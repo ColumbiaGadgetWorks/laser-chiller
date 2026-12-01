@@ -6,8 +6,8 @@
 <title>Laser Chiller</title>
 <link rel="icon" href="data:,">
 <style>
-:root{color-scheme:light dark;--page:#f9f9f7;--card:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;--muted:#6f6d68;--grid:#e1e0d9;--axis:#c3c2b7;--temp:#2a78d6;--cool:#1baf7a;--band:#e9e8e2;--good:#0ca30c;--warn:#fab219;--bad:#d03b3b}
-@media(prefers-color-scheme:dark){:root{--page:#0d0d0d;--card:#1a1a19;--ink:#f0efec;--ink2:#c3c2b7;--muted:#98968f;--grid:#2c2c2a;--axis:#383835;--temp:#3987e5;--cool:#199e70;--band:#30302d}}
+:root{color-scheme:light dark;--page:#f9f9f7;--card:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;--muted:#6f6d68;--grid:#e1e0d9;--axis:#c3c2b7;--temp:#2a78d6;--room:#eb6834;--cool:#1baf7a;--band:#e9e8e2;--good:#0ca30c;--warn:#fab219;--bad:#d03b3b}
+@media(prefers-color-scheme:dark){:root{--page:#0d0d0d;--card:#1a1a19;--ink:#f0efec;--ink2:#c3c2b7;--muted:#98968f;--grid:#2c2c2a;--axis:#383835;--temp:#3987e5;--room:#d95926;--cool:#199e70;--band:#30302d}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--page);color:var(--ink);font:16px/1.45 system-ui,sans-serif}
 main{max-width:860px;margin:auto;padding:16px}
@@ -24,7 +24,7 @@ h1{font-size:1.3rem;margin:0}h2{font-size:1.05rem;margin:0 0 12px}
 .alert{border-left:5px solid var(--bad);padding:10px 14px;font-weight:600}
 .alert.warn{border-left-color:var(--warn)}
 [hidden]{display:none!important}
-button,input{font:inherit;color:inherit;border:1px solid var(--axis);border-radius:7px;background:var(--card);padding:8px 12px;min-height:42px}
+button,input,select{font:inherit;color:inherit;border:1px solid var(--axis);border-radius:7px;background:var(--card);padding:8px 12px;min-height:42px}
 button{cursor:pointer}button:disabled{opacity:.5;cursor:default}
 button.main{background:#256abf;border-color:#256abf;color:#fff;font-weight:600}
 button[aria-pressed=true]{background:var(--ink);color:var(--card);border-color:var(--ink)}
@@ -33,7 +33,7 @@ input[type=checkbox]{width:22px;height:22px;min-height:0;margin:0}
 input[type=file]{max-width:100%}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:14px;margin-bottom:14px}
 .grid label{display:block;font-weight:600;font-size:.92rem}
-.grid input{width:100%;margin-top:4px}
+.grid input,.grid select{width:100%;margin-top:4px}
 .unit{color:var(--ink2);font-weight:400}
 .check{display:flex;gap:10px;align-items:center;font-weight:600;margin-bottom:14px}
 summary{cursor:pointer;font-weight:600;padding:6px 0}details[open]>summary{margin-bottom:10px}
@@ -45,9 +45,11 @@ summary{cursor:pointer;font-weight:600;padding:6px 0}details[open]>summary{margi
 .legend i{display:inline-block;width:16px;margin-right:6px;vertical-align:middle}
 #plot{position:relative}svg{display:block;width:100%;touch-action:pan-y}
 svg text{fill:var(--muted);font-size:12px}
+svg text.name{fill:var(--ink2);font-weight:600;paint-order:stroke;stroke:var(--card);stroke-width:4px;stroke-linejoin:round}
 #tip{position:absolute;top:0;pointer-events:none;background:var(--card);border:1px solid var(--axis);border-radius:7px;padding:6px 10px;font-size:.85rem;white-space:nowrap}
 #tip b{font-size:1rem}
 table{border-collapse:collapse;width:100%;font-size:.9rem;font-variant-numeric:tabular-nums}
+td code{overflow-wrap:anywhere}h3{font-size:1rem;margin:18px 0 4px}
 th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--grid)}
 progress{width:100%;height:14px}
 </style>
@@ -68,6 +70,8 @@ progress{width:100%;height:14px}
   <div class="hero"><span id="temp">--</span> <small class="u"></small></div>
   <div class="state"><span id="dot" class="dot"></span><span id="state">Connecting…</span></div>
   <div class="sub" id="target"></div>
+  <div class="state" id="radRow" hidden><span id="radDot" class="dot"></span><span id="radText"></span></div>
+  <div class="sub" id="room" hidden></div>
 </section>
 
 <section class="card">
@@ -85,13 +89,14 @@ progress{width:100%;height:14px}
   <div class="legend">
     <span><i style="height:2px;background:var(--temp)"></i>Water temperature</span>
     <span><i style="height:10px;background:var(--band)"></i>Current target range</span>
-    <span><i style="height:10px;background:var(--cool)"></i>Cooler on</span>
+    <span id="roomKey" hidden><i style="height:2px;background:var(--room)"></i>Room temperature</span>
+    <span><i style="height:10px;background:var(--cool)"></i><span id="onKey">Cooler on</span></span>
   </div>
-  <div id="plot"><svg id="svg" tabindex="0" role="img" aria-label="Water temperature and cooler history. Use the left and right arrow keys to read values."></svg><div id="tip" hidden></div></div>
+  <div id="plot"><svg id="svg" tabindex="0" role="img" aria-label="Temperature, cooler and radiator fan history. Use the left and right arrow keys to read values."></svg><div id="tip" hidden></div></div>
   <details>
     <summary>Table and download</summary>
     <p><button id="csv" type="button">Download CSV</button></p>
-    <table><thead><tr><th>Time</th><th>Average</th><th>Cooler on</th></tr></thead><tbody id="rows"></tbody></table>
+    <table><thead><tr id="cols"></tr></thead><tbody id="rows"></tbody></table>
   </details>
 </section>
 
@@ -102,11 +107,17 @@ progress{width:100%;height:14px}
 <section class="card">
   <h2>Settings</h2>
   <form id="form">
-    <label class="check"><input type="checkbox" id="enabled"> Cooling turned on</label>
+    <label class="check"><input type="checkbox" id="enabled"> Cooling turned on (cooler and radiator fans)</label>
     <div class="grid" id="basic"></div>
     <details>
       <summary>Advanced</summary>
       <div class="grid" id="adv"></div>
+    </details>
+    <details>
+      <summary>Radiator fans</summary>
+      <p class="hint" id="radOff">These fans stay off until you choose a room sensor under Sensors.</p>
+      <div class="grid" id="radGrid"></div>
+      <p><button type="button" id="testFans">Test radiator fans for 30 seconds</button></p>
     </details>
     <div class="row"><button class="main">Save settings</button><button type="button" id="test">Test cooler for 30 seconds</button></div>
     <p class="msg" id="formMsg" role="status"></p>
@@ -114,9 +125,30 @@ progress{width:100%;height:14px}
 </section>
 
 <section class="card">
+  <details id="sensors">
+    <summary>Sensors</summary>
+    <p class="sub">Each sensor has its own ID. To tell them apart, hold one in your hand and see which reading goes up.</p>
+    <table><thead><tr><th>Sensor ID</th><th>Reading</th><th>Used for</th></tr></thead><tbody id="probes"></tbody></table>
+    <form id="sensorForm">
+      <div class="grid" style="margin-top:14px">
+        <label>Water sensor<select id="waterSel" required></select></label>
+        <label>Room sensor<select id="roomSel"></select></label>
+      </div>
+      <button>Save sensors</button>
+    </form>
+    <div id="matchBox" hidden>
+      <h3>Match the sensors</h3>
+      <p class="sub">Even good sensors can disagree slightly. Put both in the same moving water, wait 5 minutes, then click the button. Do this after changing the water sensor's offset too.</p>
+      <button type="button" id="match">Match room sensor to water sensor</button>
+    </div>
+    <p class="msg" id="sensorMsg" role="status"></p>
+  </details>
+</section>
+
+<section class="card">
   <h2>Firmware update</h2>
   <p class="sub">Installed version: <b id="fw">--</b> <span id="fwNote"></span></p>
-  <p class="sub">Don't update while the laser is running. Cooling stops during the update. Keep the power on until this page says it's finished, or the board may go back to the old version.</p>
+  <p class="sub">Don't update while the laser is running. The cooler and radiator fans stop during the update. Keep the power on until this page says it's finished, or the board may go back to the old version.</p>
   <p id="needPin" class="msg err" hidden>Set a PIN below before updating.</p>
   <div class="row"><button type="button" id="check">Check for updates</button><button type="button" class="main" id="install" hidden></button></div>
   <details>
@@ -159,13 +191,20 @@ const FIELDS = [
   ['offset', 'Sensor offset', 'd', 'Added to the reading. Use it to match a trusted thermometer.', 'adv'],
   ['minOff', 'Minimum off time', 's', 'Rest time before the Peltier can start again.', 'adv'],
   ['minOn', 'Minimum on time', 's', 'Safety stops ignore this.', 'adv'],
-  ['fanOverrun', 'Fan run-on', 's', 'Only works with fans on a second MOSFET board (D2).', 'adv'],
-  ['logEvery', 'History interval', 's', '60 keeps about 3.5 days; 120 keeps about 7.', 'adv']
+  ['fanOverrun', 'Peltier fan run-on', 's', 'For hot-side fans on D2. Does not affect the radiator fans.', 'adv'],
+  ['logEvery', 'History interval', 's', '60 keeps about 3.5 days; 120 keeps about 7.', 'adv'],
+  ['startDiff', 'Start above room by', 'd', 'The water must also be at or above target.', 'radGrid'],
+  ['stopDiff', 'Stop above room by', 'd', 'Also stops at the bottom of the target range.', 'radGrid'],
+  ['roomOffset', 'Room sensor offset', 'd', 'Added to the reading. Matching the sensors sets this for you.', 'radGrid']
 ];
 const STATES = {
   cooling: ['Cooling', 'on'], idle: ['At target, cooler off', ''], off: ['Cooling is turned off', 'warn'],
   fault: ['Sensor problem, cooler off', 'bad'], low: ['Below low cutoff, cooler off', 'warn'],
   testing: ['Testing cooler', 'on'], updating: ['Updating firmware, cooler off', 'warn'], waiting: ['Waiting to start', 'warn']
+};
+const FANS = {
+  on: ['Radiator fans on', 'on'], off: ['Radiator fans off', ''], stopped: ['Radiator fans stopped', ''],
+  fault: ['Radiator fans off, sensor problem', 'bad'], testing: ['Testing radiator fans', 'on']
 };
 let unit = 'C', st = null, hist = [], hours = 6, view = [], plot = null, hover = -1, pending = null, busy = false;
 try { unit = localStorage.unit === 'F' ? 'F' : 'C'; $('pin').value = sessionStorage.pin || ''; } catch (e) {}
@@ -229,6 +268,7 @@ $('form').onsubmit = async ev => {
 };
 // Open Advanced if a field in there is invalid, so the browser can point to it.
 $('form').addEventListener('invalid', e => { const d = e.target.closest('details'); if (d) d.open = true; }, true);
+$('testFans').onclick = async () => { if (await submit('formMsg', () => post('/api/test', {output: 'radiator'}))) setTimeout(refresh, 1500); };
 $('test').onclick = async () => { if (await submit('formMsg', () => post('/api/test', {}))) setTimeout(refresh, 1500); };
 
 function setUnit(u) {
@@ -259,17 +299,33 @@ function showStatus() {
   let label = name;
   if (st.state === 'idle' && st.temp != null && st.temp > s.setpoint + s.band) label = 'Cooler off';
   if (st.state === 'waiting') label += ` (${Math.floor(st.wait / 60)}:${String(st.wait % 60).padStart(2, '0')})`;
-  if (!st.cooler && st.fan) label += ', fans still running';
+  if (!st.cooler && st.fan) label += ', Peltier fans still running';
   $('state').textContent = label;
   $('dot').className = 'dot ' + cls;
   $('target').textContent = `Target ${fmt(s.setpoint)} ± ${fmt(s.band, 'd')}` +
     (s.offset && st.raw != null ? ` · sensor reads ${fmt(st.raw)} before offset` : '');
 
+  const fans = FANS[st.rad], probes = st.probes || [];
+  $('radRow').hidden = !fans;
+  if (fans) { $('radText').textContent = fans[0]; $('radDot').className = 'dot ' + fans[1]; }
+  $('room').hidden = st.room == null;
+  if (st.room != null) {
+    const d = st.temp == null ? null : st.temp - st.room;
+    $('room').textContent = `Room ${fmt(st.room)}` + (d == null ? '' : ` · water is ${fmt(Math.abs(d), 'd')} ${d < 0 ? 'colder' : 'warmer'}`);
+  }
+  $('radOff').hidden = !!st.roomId;
+  showSensors(probes);
+
   let a = '', warn = false;
-  if (st.state === 'fault' || st.temp == null) a = 'No temperature reading. The cooler is off. Check the sensor, and don\'t run the laser.';
+  if (st.state === 'fault' || st.temp == null) {
+    if (!st.waterId && probes.length > 1) a = 'More than one sensor is connected. Open Sensors and choose which one is in the water. The cooler stays off until you do, so don\'t run the laser.';
+    else if (st.waterId && !probes.some(p => p.id === st.waterId)) a = 'The water sensor isn\'t answering. The cooler is off. Check its wiring, and don\'t run the laser. If you replaced it, choose the new one under Sensors.';
+    else a = 'No water temperature reading. The cooler is off. Check the sensor, and don\'t run the laser.';
+  }
   else if (st.temp >= s.alarmHigh) a = `Water is too warm (${fmt(st.temp)}). Stop the laser and let the water cool. This controller can't stop the laser for you.`;
   else if (!s.enabled) { a = 'Cooling is turned off in settings.'; warn = true; }
   else if (st.temp <= s.lowCutoff) { a = `Water is at or below the low cutoff (${fmt(s.lowCutoff)}). Check for condensation on the laser tube before using it.`; warn = true; }
+  else if (st.rad === 'fault') { a = 'No reading from the room sensor, so the radiator fans are off. Check the sensor. If you don\'t use one, choose None under Sensors.'; warn = true; }
   $('alert').textContent = a; $('alert').hidden = !a; $('alert').classList.toggle('warn', warn);
 
   $('pinCard').hidden = !st.pinSet;
@@ -281,6 +337,42 @@ function showStatus() {
   if (!st.updateUrl) $('check').title = 'This build was not made by GitHub, so it has no update address.';
   $('net').textContent = st.ssid ? `Connected to ${st.ssid} (${st.rssi} dBm) · ${st.ip}` : `Not on WiFi · setup address ${st.ip}`;
 }
+// ---- Sensors ----
+let sensorKey = '', askedToChoose = false;
+function showSensors(probes) {
+  const list = [...probes];
+  for (const id of [st.waterId, st.roomId]) if (id && !list.some(p => p.id === id)) list.push({id, gone: true});
+  $('probes').replaceChildren(...list.map(p => {
+    const tr = document.createElement('tr'), code = document.createElement('code');
+    code.textContent = p.id;
+    for (const v of [code, p.gone ? 'Not connected' : p.raw == null ? 'No reading' : fmt(p.raw, 't', 2),
+      p.id === st.waterId ? 'Water' : p.id === st.roomId ? 'Room' : 'Not used']) {
+      const td = document.createElement('td'); td.append(v); tr.append(td);
+    }
+    return tr;
+  }));
+  $('matchBox').hidden = !st.roomId;
+  if (!askedToChoose && !st.waterId && probes.length > 1) { askedToChoose = true; $('sensors').open = true; }
+
+  // Only rebuild the menus when something changed, so an open menu isn't disturbed.
+  const key = JSON.stringify([list.map(p => p.id), st.waterId, st.roomId]);
+  if (key === sensorKey) return;
+  sensorKey = key;
+  for (const [el, saved, none] of [[$('waterSel'), st.waterId || '', 'Choose one'], [$('roomSel'), st.roomId || '', 'None']]) {
+    const edited = el.dataset.saved === saved && el.value !== saved ? el.value : null;
+    const opts = list.map(p => new Option(p.id, p.id));
+    if (el === $('roomSel') || !saved) opts.unshift(new Option(none, ''));
+    el.replaceChildren(...opts);
+    el.value = edited !== null && opts.some(o => o.value === edited) ? edited : saved;
+    el.dataset.saved = saved;
+  }
+}
+$('sensorForm').onsubmit = async e => {
+  e.preventDefault();
+  if (await submit('sensorMsg', () => post('/api/sensors', {water: $('waterSel').value, room: $('roomSel').value}))) setTimeout(refresh, 1500);
+};
+$('match').onclick = async () => { if (await submit('sensorMsg', () => post('/api/match', {}))) refresh(); };
+
 async function getStatus() {
   const c = new AbortController(), timer = setTimeout(() => c.abort(), 8000);
   try {
@@ -301,14 +393,14 @@ async function refresh() {
 async function loadHistory() {
   try {
     const asked = Date.now() / 1000, uptime = st ? st.uptime : 0;
-    const r = await fetch('/api/history', {cache: 'no-store'});
+    const r = await fetch('/api/history2', {cache: 'no-store'});
     if (!r.ok) return;
     const d = new DataView(await r.arrayBuffer()), out = [];
-    for (let o = 0; o + 8 <= d.byteLength; o += 8) {
+    const deg = o => { const v = d.getInt16(o, true); return v === -32768 ? null : v / 100; };
+    for (let o = 0; o + 12 <= d.byteLength; o += 12) {
       let t = d.getUint32(o, true);
-      const c = d.getInt16(o + 4, true);
       if (t < 1.7e9) t = asked - uptime + t;  // the clock wasn't set yet
-      out.push({t, c: c === -32768 ? null : c / 100, pct: d.getUint8(o + 6), gap: !!(d.getUint8(o + 7) & 1)});
+      out.push({t, c: deg(o + 4), room: deg(o + 6), pct: d.getUint8(o + 8), rad: d.getUint8(o + 9), gap: !!(d.getUint8(o + 10) & 1)});
     }
     hist = out.sort((a, b) => a.t - b.t);
     draw();
@@ -322,11 +414,11 @@ function thin(pts, max) {
   const flush = () => {
     if (!g.length) return;
     const avg = k => g.reduce((s, p) => s + p[k], 0) / g.length;
-    out.push({t: avg('t'), c: g[0].c == null ? null : avg('c'), pct: avg('pct'), gap: g[0].gap});
+    out.push({t: avg('t'), c: g[0].c == null ? null : avg('c'), room: g[0].room == null ? null : avg('room'), pct: avg('pct'), rad: avg('rad'), gap: g[0].gap});
     g = [];
   };
   for (const p of pts) {
-    if (g.length && (p.gap || (p.c == null) !== (g[0].c == null))) flush();
+    if (g.length && (p.gap || (p.c == null) !== (g[0].c == null) || (p.room == null) !== (g[0].room == null))) flush();
     g.push(p);
     if (g.length === size) flush();
   }
@@ -355,13 +447,16 @@ const clock = t => new Date(t * 1000).toLocaleTimeString([], {hour: 'numeric', m
 const day = t => new Date(t * 1000).toLocaleDateString([], {month: 'short', day: 'numeric'});
 
 function draw() {
-  const svg = $('svg'), W = Math.max(280, $('plot').clientWidth), H = 300;
+  const now = Date.now() / 1000;
+  const pts = hours ? hist.filter(p => p.t >= now - hours * 3600) : hist;
+  const hasRoom = !!(st && st.roomId) || pts.some(p => p.room != null || p.rad);
+  const svg = $('svg'), W = Math.max(280, $('plot').clientWidth), H = hasRoom ? 338 : 300;
   svg.replaceChildren();
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('height', H);
   $('tip').hidden = true; hover = -1; plot = null;
 
-  const now = Date.now() / 1000;
-  const pts = hours ? hist.filter(p => p.t >= now - hours * 3600) : hist;
+  $('roomKey').hidden = !hasRoom;
+  $('onKey').textContent = hasRoom ? 'Cooler or radiator fans on' : 'Cooler on';
   const good = pts.filter(p => p.c != null);
   const tr = trend();
   $('tTrend').textContent = tr == null ? '--' : (tr > 0 ? '+' : '') + fmt(tr, 'd');
@@ -371,15 +466,16 @@ function draw() {
   const lo = good.reduce((m, p) => Math.min(m, p.c), Infinity), hi = good.reduce((m, p) => Math.max(m, p.c), -Infinity);
   $('tMin').textContent = good.length ? fmt(lo) : '--';
   $('tMax').textContent = good.length ? fmt(hi) : '--';
-  table(pts);
+  table(pts, hasRoom);
   if (good.length < 2 || !st) {
     add('text', {x: W / 2, y: H / 2, 'text-anchor': 'middle'}, 'The graph appears after a few minutes of readings.');
     view = []; return;
   }
 
-  const s = st.settings, L = 44, R = 12, T = 12, B = 224, S1 = 236, S2 = 264;
+  const s = st.settings, L = 52, R = 12, T = 12, B = 224;
   const t0 = hours ? Math.max(now - hours * 3600, pts[0].t) : pts[0].t, t1 = Math.max(now, t0 + 60);
   let y0 = Math.min(lo, s.setpoint - s.band), y1 = Math.max(hi, s.setpoint + s.band);
+  for (const p of pts) if (p.room != null) { y0 = Math.min(y0, p.room); y1 = Math.max(y1, p.room); }
   const showAlarm = hi > s.alarmHigh - 2;
   if (showAlarm) y1 = Math.max(y1, s.alarmHigh);
   y0 = toU(y0, 't') - .4; y1 = toU(y1, 't') + .4;
@@ -405,45 +501,66 @@ function draw() {
   }
 
   view = thin(pts, Math.floor((W - L - R) / 2));
-  // Cooler strip: bar height = how much of that interval the cooler was on.
-  for (let i = 1; i < view.length; i++) {
-    const p = view[i];
-    if (p.gap || !p.pct) continue;
-    const h = Math.max(1, (S2 - S1) * p.pct / 100), x = Math.max(L, X(view[i - 1].t));
-    // Join equal neighbors into one bar so there are no seams.
-    while (i + 1 < view.length && !view[i + 1].gap && view[i + 1].pct === p.pct) i++;
-    add('rect', {x, width: Math.max(.6, X(view[i].t) - x), y: S2 - h, height: h, fill: 'var(--cool)'});
+  // Bar rows: bar height = how much of that interval it was on.
+  const rows = [['pct', 'Cooler', 264]];
+  if (hasRoom) rows.push(['rad', 'Fans', 302]);
+  for (const [k, name, base] of rows) {
+    for (let i = 1; i < view.length; i++) {
+      const p = view[i];
+      if (p.gap || !p[k]) continue;
+      const h = Math.max(1, 28 * p[k] / 100), x = Math.max(L, X(view[i - 1].t));
+      // Join equal neighbors into one bar so there are no seams.
+      while (i + 1 < view.length && !view[i + 1].gap && view[i + 1][k] === p[k]) i++;
+      add('rect', {x, width: Math.max(.6, X(view[i].t) - x), y: base - h, height: h, fill: 'var(--cool)'});
+    }
+    add('line', {x1: L, x2: W - R, y1: base, y2: base, stroke: 'var(--axis)'});
+    add('text', {x: L - 8, y: base - 8, 'text-anchor': 'end'}, name);
   }
-  add('line', {x1: L, x2: W - R, y1: S2, y2: S2, stroke: 'var(--axis)'});
-  add('text', {x: L - 8, y: S2 - 8, 'text-anchor': 'end'}, 'On');
+  const S2 = rows[rows.length - 1][2];
 
-  let d = '', pen = false;
-  for (const p of view) {
-    if (p.c == null) { pen = false; continue; }
-    d += (pen && !p.gap ? 'L' : 'M') + X(p.t).toFixed(1) + ' ' + Y(p.c).toFixed(1);
-    pen = true;
+  const lines = [['c', 'var(--temp)', 'Water']], ends = [];
+  if (hasRoom) lines.unshift(['room', 'var(--room)', 'Room']);
+  for (const [k, stroke, name] of lines) {
+    let d = '', pen = false, last = null;
+    for (const p of view) {
+      if (p[k] == null) { pen = false; continue; }
+      d += (pen && !p.gap ? 'L' : 'M') + X(p.t).toFixed(1) + ' ' + Y(p[k]).toFixed(1);
+      pen = true; last = p;
+    }
+    if (!last) continue;
+    add('path', {d, fill: 'none', stroke, 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round'});
+    ends.push({name, x: X(last.t), y: Y(last[k])});
   }
-  add('path', {d, fill: 'none', stroke: 'var(--temp)', 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round'});
+  // Name the lines at their right ends: the upper one above, the lower one below.
+  if (ends.length === 2) {
+    ends.sort((m, n) => m.y - n.y);
+    ends.forEach((e, i) => add('text', {class: 'name', x: Math.max(L + 40, e.x - 4), 'text-anchor': 'end',
+      y: i ? Math.min(B - 2, e.y + 20) : Math.max(T + 10, e.y - 10)}, e.name));
+  }
   const hair = add('line', {y1: T, y2: S2, stroke: 'var(--muted)', visibility: 'hidden'});
-  const mark = add('circle', {r: 5, fill: 'var(--temp)', stroke: 'var(--card)', 'stroke-width': 2, visibility: 'hidden'});
-  plot = {X, Y, W, hair, mark};
+  const marks = lines.map(([k, fill]) => [k, add('circle', {r: 5, fill, stroke: 'var(--card)', 'stroke-width': 2, visibility: 'hidden'})]);
+  plot = {X, Y, W, hair, marks, hasRoom};
 }
 function showPoint(i) {
   if (!plot || !view.length) return;
   hover = Math.max(0, Math.min(view.length - 1, i));
   const p = view[hover], x = plot.X(p.t), tip = $('tip');
   plot.hair.setAttribute('x1', x); plot.hair.setAttribute('x2', x); plot.hair.setAttribute('visibility', 'visible');
-  plot.mark.setAttribute('visibility', p.c == null ? 'hidden' : 'visible');
-  if (p.c != null) { plot.mark.setAttribute('cx', x); plot.mark.setAttribute('cy', plot.Y(p.c)); }
+  for (const [k, m] of plot.marks) {
+    m.setAttribute('visibility', p[k] == null ? 'hidden' : 'visible');
+    if (p[k] != null) { m.setAttribute('cx', x); m.setAttribute('cy', plot.Y(p[k])); }
+  }
   const b = document.createElement('b');
-  b.textContent = p.c == null ? 'No reading' : fmt(p.c, 't', 2);
-  tip.replaceChildren(b, document.createElement('br'), `Cooler on ${Math.round(p.pct)}%`, document.createElement('br'), `${day(p.t)}, ${clock(p.t)}`);
+  b.textContent = p.c == null ? 'No water reading' : (plot.hasRoom ? 'Water ' : '') + fmt(p.c, 't', 2);
+  const rows = [b, `Cooler on ${Math.round(p.pct)}%`, `${day(p.t)}, ${clock(p.t)}`];
+  if (plot.hasRoom) rows.splice(1, 1, p.room == null ? 'No room reading' : `Room ${fmt(p.room, 't', 2)}`, rows[1], `Radiator fans on ${Math.round(p.rad)}%`);
+  tip.replaceChildren(...rows.flatMap((r, i) => i ? [document.createElement('br'), r] : [r]));
   tip.hidden = false;
   tip.style.left = (x + 14 + tip.offsetWidth > plot.W ? Math.max(0, x - 14 - tip.offsetWidth) : x + 14) + 'px';
 }
 function hidePoint() {
   $('tip').hidden = true;
-  if (plot) { plot.hair.setAttribute('visibility', 'hidden'); plot.mark.setAttribute('visibility', 'hidden'); }
+  if (plot) { plot.hair.setAttribute('visibility', 'hidden'); for (const [, m] of plot.marks) m.setAttribute('visibility', 'hidden'); }
 }
 $('svg').addEventListener('pointermove', e => {
   if (!plot) return;
@@ -459,7 +576,7 @@ $('svg').addEventListener('keydown', e => {
   const move = {ArrowLeft: -1, ArrowRight: 1}[e.key];
   if (move) { e.preventDefault(); showPoint(hover < 0 ? view.length - 1 : hover + move); }
 });
-function table(pts) {
+function table(pts, hasRoom) {
   // Hourly averages, newest first.
   const groups = new Map();
   for (const p of pts) {
@@ -467,20 +584,24 @@ function table(pts) {
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push(p);
   }
+  const cells = (tag, values) => values.map(v => { const e = document.createElement(tag); e.textContent = v; return e; });
+  $('cols').replaceChildren(...cells('th', hasRoom ? ['Time', 'Water', 'Room', 'Cooler on', 'Fans on'] : ['Time', 'Water', 'Cooler on']));
   const rows = [...groups].sort((a, b) => b[0] - a[0]).map(([k, g]) => {
-    const ok = g.filter(p => p.c != null), tr = document.createElement('tr');
-    for (const v of [`${day(k * 3600)}, ${clock(k * 3600)}`,
-      ok.length ? fmt(ok.reduce((s, p) => s + p.c, 0) / ok.length) : 'No reading',
-      Math.round(g.reduce((s, p) => s + p.pct, 0) / g.length) + '%']) {
-      const td = document.createElement('td'); td.textContent = v; tr.append(td);
-    }
+    const avg = key => {
+      const ok = g.filter(p => p[key] != null);
+      return ok.length ? fmt(ok.reduce((s, p) => s + p[key], 0) / ok.length) : 'No reading';
+    };
+    const on = key => Math.round(g.reduce((s, p) => s + p[key], 0) / g.length) + '%';
+    const tr = document.createElement('tr'), when = `${day(k * 3600)}, ${clock(k * 3600)}`;
+    tr.append(...cells('td', hasRoom ? [when, avg('c'), avg('room'), on('pct'), on('rad')] : [when, avg('c'), on('pct')]));
     return tr;
   });
   $('rows').replaceChildren(...rows);
 }
 $('csv').onclick = () => {
-  const lines = ['time,temp_c,temp_f,cooler_on_percent'];
-  for (const p of hist) lines.push([new Date(p.t * 1000).toISOString(), p.c == null ? '' : p.c.toFixed(2), p.c == null ? '' : (p.c * 1.8 + 32).toFixed(2), p.pct].join(','));
+  const lines = ['time,temp_c,temp_f,cooler_on_percent,room_c,room_f,radiator_fans_on_percent'];
+  const both = c => c == null ? ['', ''] : [c.toFixed(2), (c * 1.8 + 32).toFixed(2)];
+  for (const p of hist) lines.push([new Date(p.t * 1000).toISOString(), ...both(p.c), p.pct, ...both(p.room), p.rad].join(','));
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([lines.join('\n') + '\n'], {type: 'text/csv'}));
   a.download = 'laser-chiller-history.csv';

@@ -1,7 +1,7 @@
 // Laser water chiller controller for the Seeed XIAO ESP32-C3.
 //
 // Two tasks:
-//   controlTask - reads the sensor and switches the outputs. Watchdog-protected,
+//   controlTask - reads the sensors and switches the outputs. Watchdog-protected,
 //                 higher priority, and never waits on WiFi, flash or the web page.
 //   loop()      - WiFi, web page, history and firmware updates.
 #include <Arduino.h>
@@ -31,13 +31,44 @@ static const char FW_MARK[] = "LASER-CHILLER-FW";
 // Don't accept new firmware automatically at boot: loop() does it once it's proven OK.
 extern "C" bool verifyRollbackLater() { return true; }
 
+// ---- Sensors ----------------------------------------------------------------
+// Both sensors share one wire, so each job is tied to a sensor's unique ID. If
+// the water sensor stops answering, the room sensor must never take its place.
+static const uint8_t MAX_PROBES = 4;
+struct Probe {
+  DeviceAddress addr = {};
+  float raw = NAN;
+};
+struct Roles {  // all zeros = none chosen
+  DeviceAddress water = {};
+  DeviceAddress room = {};
+};
+static bool isSet(const uint8_t* a) { return a[0] != 0; }
+static bool same(const uint8_t* a, const uint8_t* b) {
+  return memcmp(a, b, sizeof(DeviceAddress)) == 0;
+}
+static bool validProbe(const uint8_t* a) { return a[0] == 0x28 && OneWire::crc8(a, 7) == a[7]; }
+
 // ---- Shared between the two tasks -------------------------------------------
 struct Shared {
   // set by loop()
   Settings settings;
+  RadiatorSettings radiator;
   bool updating = false;
   bool testRequested = false;
+  bool fanTestRequested = false;
+  // set by loop(), except that controlTask picks the water sensor on a new board
+  Roles roles;
+  bool rolesUnsaved = false;
   // set by controlTask
+  Probe probes[MAX_PROBES];
+  uint8_t probeCount = 0;
+  float room = NAN;
+  float rawRoom = NAN;
+  bool roomOk = false;
+  bool radFan = false;
+  FanState fanState = FanState::NotSetUp;
+  uint64_t radMs = 0;
   float temp = NAN;
   float rawTemp = NAN;
   bool sensorOk = false;
@@ -62,58 +93,114 @@ static Shared snapshot() {
 }
 
 // ---- Temperature control ----------------------------------------------------
+static uint8_t findProbes(OneWire& wire, DallasTemperature& sensors, Probe* out) {
+  uint8_t n = 0;
+  DeviceAddress a;
+  wire.reset_search();
+  for (int tries = 0; tries < 16 && n < MAX_PROBES && wire.search(a); tries++) {
+    if (!validProbe(a)) continue;
+    memcpy(out[n].addr, a, sizeof(a));
+    out[n].raw = NAN;
+    n++;
+  }
+  for (uint8_t i = 0; i < n; i++) sensors.setResolution(out[i].addr, 12, true);
+  return n;
+}
+
 static void controlTask(void*) {
-  static const uint32_t FAULT_AFTER_MS = 10000;   // ride through a few bad readings
   static const uint32_t LOOP_STUCK_MS = 120000;
+  static const uint32_t SCAN_EVERY_MS = 10000;
+  static const uint8_t LONE_SCANS = 5;
 
   esp_task_wdt_init(20, true);
   esp_task_wdt_add(nullptr);
 
   OneWire wire(PIN_SENSOR);
   DallasTemperature sensors(&wire);
-  DeviceAddress addr;
-  bool found = false, haveGood = false;
-  float raw = NAN;
-  uint32_t lastGood = 0, lastTick = millis();
+  sensors.begin();
+  sensors.setWaitForConversion(false);
+
+  Probe probes[MAX_PROBES];
+  uint8_t count = 0, loneScans = 0;
+  Probe lone;
+  Roles roles;
+  Reading water, room;
+  bool scan = true;
+  uint32_t lastScan = 0, lastTick = millis();
   Controller ctl;
+  RadiatorFans fans;
   ctl.begin(lastTick);
 
   for (;;) {
     esp_task_wdt_reset();
-    bool ok = false;
-    if (found) {
-      sensors.requestTemperatures();
-      vTaskDelay(pdMS_TO_TICKS(800));  // 12-bit conversion takes up to 750 ms
-      float c = sensors.getTempC(addr);
-      if (plausibleReading(c)) {
-        ok = haveGood = true;
-        raw = c;
-        lastGood = millis();
-      }
+    if (scan) {
+      count = findProbes(wire, sensors, probes);
+      lastScan = millis();
+      if (count != 1) loneScans = 0;
+      else if (loneScans && same(lone.addr, probes[0].addr)) loneScans = min<int>(loneScans + 1, LONE_SCANS);
+      else { lone = probes[0]; loneScans = 1; }
     }
-    if (!ok) {  // missing or bad: look for a sensor again
-      sensors.begin();
-      sensors.setWaitForConversion(false);
-      found = sensors.getAddress(addr, 0) && sensors.validFamily(addr);
-      if (found) sensors.setResolution(addr, 12);
+    if (count) {
+      sensors.requestTemperatures();  // all of them at once
+      vTaskDelay(pdMS_TO_TICKS(800));  // 12-bit conversion takes up to 750 ms
+      for (uint8_t i = 0; i < count; i++) {
+        const float c = sensors.getTempC(probes[i].addr);
+        probes[i].raw = plausibleReading(c) ? c : NAN;
+      }
     }
 
     const uint32_t now = millis();
-    if (haveGood && now - lastGood > FAULT_AFTER_MS) haveGood = false;
     {
       Lock l;
       if (shared.cooler) shared.coolMs += now - lastTick;
-      const float temp = raw + shared.settings.offset;
+      if (shared.radFan) shared.radMs += now - lastTick;
+
+      // New board: if there's only one sensor, and it's the only one several
+      // times in a row, it's the water sensor. Otherwise someone has to choose.
+      if (!isSet(shared.roles.water) && !isSet(shared.roles.room) && count == 1 &&
+          loneScans >= LONE_SCANS && isfinite(probes[0].raw)) {
+        memcpy(shared.roles.water, probes[0].addr, sizeof(DeviceAddress));
+        shared.rolesUnsaved = true;  // loop() saves it; this task never waits on flash
+      }
+      if (!same(roles.water, shared.roles.water)) water.reset();
+      if (!same(roles.room, shared.roles.room)) room.reset();
+      roles = shared.roles;
+
+      float waterRaw = NAN, roomRaw = NAN;
+      for (uint8_t i = 0; i < count; i++) {
+        if (same(probes[i].addr, roles.water)) waterRaw = probes[i].raw;
+        else if (same(probes[i].addr, roles.room)) roomRaw = probes[i].raw;
+        shared.probes[i] = probes[i];
+      }
+      shared.probeCount = count;
+      water.update(now, waterRaw);
+      room.update(now, roomRaw);
+      scan = isnan(waterRaw) || (isSet(roles.room) && isnan(roomRaw)) ||
+             now - lastScan >= SCAN_EVERY_MS;
+
+      const float temp = water.raw() + shared.settings.offset;
+      const float roomTemp = room.raw() + shared.radiator.roomOffset;
       if (shared.testRequested) {
         ctl.startTest(now);
         shared.testRequested = false;
       }
-      ctl.update(now, haveGood, temp, shared.settings, shared.updating);
-      shared.temp = haveGood ? temp : NAN;
-      shared.rawTemp = haveGood ? raw : NAN;
-      shared.sensorOk = haveGood;
+      if (shared.fanTestRequested) {
+        fans.startTest(now);
+        shared.fanTestRequested = false;
+      }
+      ctl.update(now, water.ok(), temp, shared.settings, shared.updating);
+      fans.update(now, isSet(roles.room), water.ok(), temp, room.ok(), roomTemp, shared.settings,
+                  shared.radiator, shared.updating);
+      shared.temp = temp;  // these are NAN when there's no reading
+      shared.rawTemp = water.raw();
+      shared.sensorOk = water.ok();
+      shared.room = roomTemp;
+      shared.rawRoom = room.raw();
+      shared.roomOk = room.ok();
       shared.cooler = ctl.cooler();
       shared.fan = ctl.fan();
+      shared.radFan = fans.on();
+      shared.fanState = fans.state();
       shared.state = ctl.state();
       shared.waitS = ctl.waitSeconds();
       shared.ticks++;
@@ -121,6 +208,7 @@ static void controlTask(void*) {
     lastTick = now;
     digitalWrite(PIN_COOLER, ctl.cooler());
     digitalWrite(PIN_FAN, ctl.fan());
+    digitalWrite(PIN_RADIATOR, fans.on());
 
     // If the web/WiFi side has frozen, restart. New firmware that hasn't been
     // accepted yet is rolled back by that restart.
@@ -149,6 +237,40 @@ static void loadSettings() {
     if (validateSettings(s)) s = Settings();
   }
   shared.settings = s;
+
+  RadiatorSettings r;
+  if (prefs.getBytesLength("rad") == sizeof(r)) {
+    prefs.getBytes("rad", &r, sizeof(r));
+    if (validateRadiator(r)) r = RadiatorSettings();
+  }
+  shared.radiator = r;
+
+  Roles roles;
+  if (prefs.getBytesLength("probes") == sizeof(roles)) {
+    prefs.getBytes("probes", &roles, sizeof(roles));
+    if (!validProbe(roles.water) || (isSet(roles.room) && !validProbe(roles.room)) ||
+        same(roles.water, roles.room)) {
+      roles = Roles();
+    }
+  }
+  shared.roles = roles;
+}
+
+static bool saveRadiator(const RadiatorSettings& r) {
+  return prefs.putBytes("rad", &r, sizeof(r)) == sizeof(r);
+}
+static bool saveRoles(const Roles& r) {
+  return prefs.putBytes("probes", &r, sizeof(r)) == sizeof(r);
+}
+static void rolesLoop() {
+  Roles r;
+  {
+    Lock l;
+    if (!shared.rolesUnsaved) return;
+    shared.rolesUnsaved = false;
+    r = shared.roles;
+  }
+  saveRoles(r);
 }
 
 static bool saveSettings(const Settings& s) {
@@ -161,22 +283,33 @@ static bool saveSettings(const Settings& s) {
 // over the whole partition, so wear isn't a concern at this rate.
 struct __attribute__((packed)) Record {
   uint32_t t;       // unix time, or seconds since boot until the clock is set
-  int16_t c100;     // temperature x100, or NO_READING
+  int16_t c100;     // water temperature x100, or NO_READING
+  int16_t room100;  // room temperature x100, or NO_READING
   uint8_t coolPct;  // how much of this interval the cooler was on
+  uint8_t radPct;   // same for the radiator fans
   uint8_t flags;    // 1 = first point after a restart (break in the graph line)
+  uint8_t unused;
 };
-static_assert(sizeof(Record) == 8, "the web page expects 8-byte records");
+static_assert(sizeof(Record) == 12, "the web page expects 12-byte records");
+struct __attribute__((packed)) OldRecord {  // versions up to 1.0.1
+  uint32_t t;
+  int16_t c100;
+  uint8_t coolPct;
+  uint8_t flags;
+};
+static_assert(sizeof(OldRecord) == 8, "must match the old saved file");
 static const int16_t NO_READING = INT16_MIN;
-static const uint32_t HISTORY_MAX = 5000;  // 40 KB; about 3.5 days at one per minute
+static const uint32_t HISTORY_MAX = 5000;  // 60 KB; about 3.5 days at one per minute
 static const uint32_t CLOCK_VALID = 1700000000;
 static const uint32_t SAVE_EVERY_S = 1800;
-static const uint32_t HISTORY_MAGIC = 0x3148434C;  // "LCH1"
+static const uint32_t HISTORY_MAGIC = 0x3248434C;      // "LCH2"
+static const uint32_t OLD_HISTORY_MAGIC = 0x3148434C;  // "LCH1"
 
 static Record history[HISTORY_MAX];
 static uint32_t histHead = 0, histCount = 0;
 static bool fsOk = false, clockSet = false;
 static uint32_t lastLogAt = 0, lastSaveAt = 0;
-static uint64_t lastCoolMs = 0;
+static uint64_t lastCoolMs = 0, lastRadMs = 0;
 
 static uint32_t uptime() { return esp_timer_get_time() / 1000000; }
 static Record& histAt(uint32_t i) {
@@ -193,9 +326,16 @@ static void loadHistory() {
   if (!fsOk || !LittleFS.exists("/history.bin")) return;
   File f = LittleFS.open("/history.bin", "r");
   uint32_t magic = 0;
-  if (!f || f.read((uint8_t*)&magic, 4) != 4 || magic != HISTORY_MAGIC) return;
-  Record r;
-  while (f.read((uint8_t*)&r, sizeof(r)) == sizeof(r)) histPush(r);
+  if (!f || f.read((uint8_t*)&magic, 4) != 4) return;
+  if (magic == HISTORY_MAGIC) {
+    Record r;
+    while (f.read((uint8_t*)&r, sizeof(r)) == sizeof(r)) histPush(r);
+  } else if (magic == OLD_HISTORY_MAGIC) {
+    OldRecord o;
+    while (f.read((uint8_t*)&o, sizeof(o)) == sizeof(o)) {
+      histPush({o.t, o.c100, NO_READING, o.coolPct, 0, o.flags, 0});
+    }
+  }
 }
 
 static void saveHistory() {
@@ -230,14 +370,19 @@ static void historyLoop() {
   // The first point waits a few seconds so the sensor has been read.
   if (first ? up >= 5 : up - lastLogAt >= s.settings.logEvery) {
     const uint32_t span = first ? up : up - lastLogAt;
-    uint32_t pct = span ? (uint32_t)((s.coolMs - lastCoolMs) / 10 / span) : 0;
-    Record r;
+    auto percent = [span](uint64_t ms) -> uint8_t {
+      return span ? min<uint32_t>((uint32_t)(ms / 10 / span), 100) : 0;
+    };
+    Record r = {};
     r.t = clockSet ? now : up;
     r.c100 = s.sensorOk ? (int16_t)lroundf(s.temp * 100) : NO_READING;
-    r.coolPct = min<uint32_t>(pct, 100);
+    r.room100 = s.roomOk ? (int16_t)lroundf(s.room * 100) : NO_READING;
+    r.coolPct = percent(s.coolMs - lastCoolMs);
+    r.radPct = percent(s.radMs - lastRadMs);
     r.flags = first ? 1 : 0;
     histPush(r);
     lastCoolMs = s.coolMs;
+    lastRadMs = s.radMs;
     lastLogAt = up;
     first = false;
   }
@@ -333,16 +478,41 @@ static String jsonEscape(const String& in) {
 }
 static String jsonNum(float v) { return isfinite(v) ? String(v, 2) : String("null"); }
 
+static String probeId(const uint8_t* a) {
+  if (!isSet(a)) return String();
+  char out[17];
+  for (int i = 0; i < 8; i++) snprintf(out + i * 2, 3, "%02x", a[i]);
+  return out;
+}
+static bool parseProbeId(const String& in, uint8_t* out) {
+  if (in.length() != 16) return false;
+  for (int i = 0; i < 8; i++) {
+    const char pair[3] = {in[i * 2], in[i * 2 + 1], 0};
+    if (!isxdigit((unsigned char)pair[0]) || !isxdigit((unsigned char)pair[1])) return false;
+    out[i] = strtoul(pair, nullptr, 16);
+  }
+  return validProbe(out);
+}
+
 static void handleStatus() {
   const Shared s = snapshot();
   const bool up = WiFi.status() == WL_CONNECTED;
   String j;
-  j.reserve(800);
+  j.reserve(1400);
   j += "{\"temp\":" + jsonNum(s.temp) + ",\"raw\":" + jsonNum(s.rawTemp);
   j += ",\"state\":\"" + String(stateName(s.state)) + "\"";
   j += ",\"cooler\":" + String(s.cooler ? "true" : "false");
   j += ",\"fan\":" + String(s.fan ? "true" : "false");
   j += ",\"wait\":" + String(s.waitS);
+  j += ",\"room\":" + jsonNum(s.room) + ",\"rawRoom\":" + jsonNum(s.rawRoom);
+  j += ",\"rad\":\"" + String(fanStateName(s.fanState)) + "\"";
+  j += ",\"waterId\":\"" + probeId(s.roles.water) + "\",\"roomId\":\"" + probeId(s.roles.room) + "\"";
+  j += ",\"probes\":[";
+  for (uint8_t i = 0; i < s.probeCount; i++) {
+    j += String(i ? "," : "") + "{\"id\":\"" + probeId(s.probes[i].addr) + "\",\"raw\":" +
+         jsonNum(s.probes[i].raw) + "}";
+  }
+  j += "]";
   j += ",\"uptime\":" + String(uptime());
   j += ",\"clock\":" + String(clockSet ? "true" : "false");
   j += ",\"ssid\":\"" + jsonEscape(up ? WiFi.SSID() : String()) + "\"";
@@ -358,7 +528,10 @@ static void handleStatus() {
   j += ",\"alarmHigh\":" + jsonNum(s.settings.alarmHigh);
   j += ",\"minOn\":" + String(s.settings.minOn) + ",\"minOff\":" + String(s.settings.minOff);
   j += ",\"fanOverrun\":" + String(s.settings.fanOverrun);
-  j += ",\"logEvery\":" + String(s.settings.logEvery) + "}}";
+  j += ",\"logEvery\":" + String(s.settings.logEvery);
+  j += ",\"startDiff\":" + jsonNum(s.radiator.startDiff);
+  j += ",\"stopDiff\":" + jsonNum(s.radiator.stopDiff);
+  j += ",\"roomOffset\":" + jsonNum(s.radiator.roomOffset) + "}}";
   server.sendHeader("Cache-Control", "no-store");
   server.send(200, "application/json", j);
 }
@@ -379,28 +552,101 @@ static bool argSeconds(const char* name, uint32_t& out) {
   return true;
 }
 
+static const char NOT_SAVED[] = "Applied, but it couldn't be saved. It'll be lost on restart.";
+
 static void handleSettings() {
   if (!allowed()) return;
-  Settings s = snapshot().settings;
+  const Shared old = snapshot();
+  Settings s = old.settings;
+  RadiatorSettings r = old.radiator;
   if (!(argFloat("setpoint", s.setpoint) && argFloat("band", s.band) &&
         argFloat("offset", s.offset) && argFloat("lowCutoff", s.lowCutoff) &&
         argFloat("alarmHigh", s.alarmHigh) && argSeconds("minOn", s.minOn) &&
         argSeconds("minOff", s.minOff) && argSeconds("fanOverrun", s.fanOverrun) &&
-        argSeconds("logEvery", s.logEvery))) {
+        argSeconds("logEvery", s.logEvery) && argFloat("startDiff", r.startDiff) &&
+        argFloat("stopDiff", r.stopDiff) && argFloat("roomOffset", r.roomOffset))) {
     return sendText(400, "One of the values isn't a valid number.");
   }
   if (server.hasArg("enabled")) s.enabled = server.arg("enabled") == "1";
   if (const char* err = validateSettings(s)) return sendText(400, err);
+  if (const char* err = validateRadiator(r)) return sendText(400, err);
   {
     Lock l;
     shared.settings = s;
+    shared.radiator = r;
   }
-  if (!saveSettings(s)) return sendText(500, "Applied, but it couldn't be saved. It'll be lost on restart.");
+  const bool saved = saveSettings(s), savedRad = saveRadiator(r);
+  if (!saved || !savedRad) return sendText(500, NOT_SAVED);
   sendText(200, "Saved.");
+}
+
+static void handleSensors() {
+  if (!allowed()) return;
+  const Shared s = snapshot();
+  Roles r;
+  if (!parseProbeId(server.arg("water"), r.water)) return sendText(400, "Choose a water sensor.");
+  const String roomArg = server.arg("room");
+  if (!roomArg.isEmpty() && !parseProbeId(roomArg, r.room)) return sendText(400, "Choose a room sensor, or None.");
+  if (same(r.water, r.room)) return sendText(400, "The water and room sensors must be different.");
+
+  const bool waterChanged = !same(r.water, s.roles.water), roomChanged = !same(r.room, s.roles.room);
+  auto connected = [&s](const uint8_t* a) {
+    for (uint8_t i = 0; i < s.probeCount; i++) {
+      if (same(a, s.probes[i].addr)) return true;
+    }
+    return false;
+  };
+  if ((waterChanged && !connected(r.water)) || (roomChanged && isSet(r.room) && !connected(r.room))) {
+    return sendText(409, "That sensor isn't connected.");
+  }
+
+  // Offsets belong to a particular sensor, and the room offset also depends on
+  // the water sensor it was matched to.
+  Settings set = s.settings;
+  RadiatorSettings rad = s.radiator;
+  if (waterChanged && isSet(s.roles.water)) set.offset = 0;
+  if (waterChanged || roomChanged) rad.roomOffset = 0;
+  const bool cleared = set.offset != s.settings.offset || rad.roomOffset != s.radiator.roomOffset;
+  {
+    Lock l;
+    shared.roles = r;
+    shared.rolesUnsaved = false;
+    shared.settings = set;
+    shared.radiator = rad;
+  }
+  const bool ok1 = saveSettings(set), ok2 = saveRadiator(rad), ok3 = saveRoles(r);
+  if (!ok1 || !ok2 || !ok3) return sendText(500, NOT_SAVED);
+  sendText(200, cleared ? "Saved. Old offsets were cleared, so match the sensors again." : "Saved.");
+}
+
+static void handleMatch() {
+  if (!allowed()) return;
+  const Shared s = snapshot();
+  if (!isSet(s.roles.room)) return sendText(409, "Choose a room sensor first.");
+  if (!s.sensorOk || !s.roomOk) return sendText(409, "Both sensors need to be working.");
+  if (fabsf(s.rawTemp - s.rawRoom) > 1.5f) {
+    return sendText(409, "The sensors are more than 1.5 C (2.7 F) apart. Put both in the same water, wait 5 minutes, and try again.");
+  }
+  RadiatorSettings r = s.radiator;
+  r.roomOffset = s.temp - s.rawRoom;
+  if (const char* err = validateRadiator(r)) return sendText(400, err);
+  {
+    Lock l;
+    shared.radiator = r;
+  }
+  if (!saveRadiator(r)) return sendText(500, NOT_SAVED);
+  sendText(200, "Matched. Now put the room sensor back where air enters the radiator.");
 }
 
 static void handleTest() {
   if (!allowed()) return;
+  if (server.arg("output") == "radiator") {
+    {
+      Lock l;
+      shared.fanTestRequested = true;
+    }
+    return sendText(200, "Radiator fans on for 30 seconds.");
+  }
   const Shared s = snapshot();
   if (!s.settings.enabled) return sendText(409, "Turn cooling on first.");
   if (!s.sensorOk) return sendText(409, "The test needs a working temperature sensor.");
@@ -477,7 +723,7 @@ static void handleUpload() {
       } else if (!fwConfirmed) {
         otaError = "The last update is still being checked. Try again in a minute.";
       } else {
-        setUpdating(true);  // turns the cooler off until this finishes or fails
+        setUpdating(true);  // turns the cooler and radiator fans off until this finishes or fails
         saveHistory();
         if (!Update.begin(UPDATE_SIZE_UNKNOWN)) otaError = Update.errorString();
       }
@@ -539,8 +785,10 @@ void setup() {
   // Outputs off before anything else.
   digitalWrite(PIN_COOLER, LOW);
   digitalWrite(PIN_FAN, LOW);
+  digitalWrite(PIN_RADIATOR, LOW);
   pinMode(PIN_COOLER, OUTPUT);
   pinMode(PIN_FAN, OUTPUT);
+  pinMode(PIN_RADIATOR, OUTPUT);
 
   Serial.setTxBufferSize(1024);
   Serial.begin(115200);
@@ -574,8 +822,11 @@ void setup() {
     server.send_P(200, "text/html", INDEX_HTML);
   });
   server.on("/api/status", HTTP_GET, handleStatus);
-  server.on("/api/history", HTTP_GET, handleHistory);
+  // Not /api/history: a page left open from version 1.0.1 would misread this format.
+  server.on("/api/history2", HTTP_GET, handleHistory);
   server.on("/api/settings", HTTP_POST, handleSettings);
+  server.on("/api/sensors", HTTP_POST, handleSensors);
+  server.on("/api/match", HTTP_POST, handleMatch);
   server.on("/api/test", HTTP_POST, handleTest);
   server.on("/api/pin", HTTP_POST, handlePin);
   server.on("/api/wifi", HTTP_POST, handleWifi);
@@ -590,6 +841,7 @@ void loop() {
   wifiLoop();
   server.handleClient();
   updateLoop();
+  rolesLoop();
   historyLoop();
   delay(2);
 }
