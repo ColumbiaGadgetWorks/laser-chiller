@@ -3,7 +3,7 @@ name: Firmware
 on:
   push:
     branches: [main]
-    paths: ['firmware/**', 'flasher/**', 'test/**', '.github/workflows/firmware.yml']
+    paths: ['firmware/**', 'flasher/**', 'test/**', 'requirements-ci.txt', '.github/workflows/firmware.yml']
   pull_request:
   workflow_dispatch:
 
@@ -11,7 +11,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: firmware-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # The last number goes up with every run, so each release is newer than the last.
@@ -41,10 +42,10 @@ jobs:
           path: |
             ~/.cache/pip
             ~/.platformio/.cache
-          key: pio-${{ runner.os }}-${{ hashFiles('firmware/platformio.ini') }}
+          key: pio-${{ runner.os }}-${{ hashFiles('firmware/platformio.ini', 'requirements-ci.txt') }}
 
       - name: Install PlatformIO
-        run: pip install platformio
+        run: pip install -r requirements-ci.txt
 
       - name: Build
         working-directory: firmware
