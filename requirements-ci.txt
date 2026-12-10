@@ -1,0 +1,2 @@
+# PlatformIO for CI, pinned so a new release cannot break the build on its own; Renovate moves it.
+platformio==6.2.0
